@@ -1,0 +1,18 @@
+{
+  "name": "risingstar-app",
+  "version": "0.1.0",
+  "private": true,
+  "description": "RisingStar prototype: patient health data hub with SMART Health Link check-in. Fictional data only.",
+  "workspaces": ["server", "web"],
+  "engines": { "node": ">=22.13" },
+  "scripts": {
+    "dev": "npm run dev --workspace server & npm run dev --workspace web",
+    "build": "npm run build --workspace web",
+    "start": "npm run start --workspace server",
+    "demo": "npm run build && npm run start",
+    "seed": "npm run seed --workspace server",
+    "test": "npm test --workspace server",
+    "typecheck": "npm run typecheck --workspace server && npm run typecheck --workspace web",
+    "e2e": "node scripts/e2e.mjs"
+  }
+}

@@ -1,0 +1,18 @@
+.desk { max-width: 980px; margin: 0 auto; padding: calc(20px + env(safe-area-inset-top, 0px)) 16px 60px; display: grid; gap: 16px; }
+.desk-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.desk-grid { display: grid; gap: 16px; grid-template-columns: 1fr; }
+@media (min-width: 820px) { .desk-grid { grid-template-columns: 320px 1fr; align-items: start; } }
+.desk textarea { width: 100%; min-height: 90px; padding: 10px; border-radius: 12px; border: 1px solid var(--line); background: var(--surface); font-family: var(--font-mono); font-size: 12px; }
+.desk video { width: 100%; border-radius: 12px; background: #000; }
+.patient { display: grid; gap: 4px; }
+.patient h2 { font-size: 26px; }
+.desk-item { display: grid; grid-template-columns: 1fr auto; gap: 4px 12px; padding: 12px 0; border-bottom: 1px solid var(--line); align-items: center; }
+.desk-item:last-child { border-bottom: 0; }
+.desk-item.rejected { opacity: .5; }
+.desk-item.rejected strong { text-decoration: line-through; }
+.choice { display: inline-flex; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
+.choice button { border: 0; background: var(--surface); padding: 6px 10px; font-size: 13px; font-weight: 600; }
+.choice button[aria-pressed="true"].ok { background: var(--good-soft); color: var(--good); }
+.choice button[aria-pressed="true"].no { background: var(--coral-soft); color: var(--coral); }
+.actions { display: flex; flex-wrap: wrap; gap: 10px; }
+@media print { .desk .no-print { display: none !important; } .desk-grid { grid-template-columns: 1fr; } }
