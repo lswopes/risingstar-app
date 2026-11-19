@@ -1,11 +1,15 @@
 // API tests: run with `npm test` from the repository root.
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
+import zlib from 'node:zlib';
+import forge from 'node-forge';
 import type { FastifyInstance } from 'fastify';
 import { buildApp } from '../src/app.ts';
-import { seedDemo, DEMO_EMAIL, DEMO_PASSWORD } from '../src/seed.ts';
+import { seedDemo, DEMO_DESK_EMAIL, DEMO_EMAIL, DEMO_PASSWORD } from '../src/seed.ts';
 import { decodeShl, decrypt } from '../src/shl.ts';
 import type { DB } from '../src/db.ts';
+import type { WalletConfig } from '../src/wallet.ts';
 
 const BASE = 'http://localhost:3000';
 let app: FastifyInstance;
@@ -13,200 +17,384 @@ let db: DB;
 
 before(async () => {
   ({ app, db } = await buildApp({ baseUrl: BASE }));
-  seedDemo(db);
+  await seedDemo(db);
 });
 after(() => app.close());
 
-async function signIn(email = DEMO_EMAIL, password = DEMO_PASSWORD) {
+type H = { cookie: string };
+
+async function signIn(email = DEMO_EMAIL, password = DEMO_PASSWORD): Promise<H> {
   const res = await app.inject({ method: 'POST', url: '/api/auth/login', payload: { email, password } });
   assert.equal(res.statusCode, 200, res.body);
-  const c = res.cookies.find((x) => x.name === 'rs_session')!;
-  return { cookie: `rs_session=${c.value}` };
+  return { cookie: `rs_session=${res.cookies.find((x) => x.name === 'rs_session')!.value}` };
 }
 
-async function call(cookie: { cookie: string } | null, method: string, url: string, payload?: unknown) {
-  const res = await app.inject({ method: method as any, url, payload: payload as any, headers: cookie ?? {} });
+async function deskSignIn(email = DEMO_DESK_EMAIL): Promise<H> {
+  const res = await app.inject({ method: 'POST', url: '/api/desk/login', payload: { email, password: DEMO_PASSWORD } });
+  assert.equal(res.statusCode, 200, res.body);
+  return { cookie: `rs_desk=${res.cookies.find((x) => x.name === 'rs_desk')!.value}` };
+}
+
+async function register(name: string, email: string): Promise<H> {
+  const res = await app.inject({ method: 'POST', url: '/api/auth/register', payload: { name, email, password: 'longenough1', birthDate: '1980-01-01' } });
+  assert.equal(res.statusCode, 200, res.body);
+  return { cookie: `rs_session=${res.cookies[0].value}` };
+}
+
+async function call(h: H | null, method: string, url: string, payload?: unknown) {
+  const res = await app.inject({ method: method as any, url, payload: payload as any, headers: h ?? {} });
   return { status: res.statusCode, json: res.headers['content-type']?.toString().includes('json') ? res.json() : null, res };
 }
 
-async function myProfiles(h: { cookie: string }) {
-  return (await call(h, 'GET', '/api/me')).json.profiles as { id: string; givenName: string; relationship: string }[];
+async function profiles(h: H) {
+  return (await call(h, 'GET', '/api/me')).json.profiles as { id: string; givenName: string; relationship: string; access: string; badges: any }[];
 }
+const byName = async (h: H, name: string) => (await profiles(h)).find((p) => p.givenName === name)!;
+const clinicId = async (name: string) => (await call(null, 'GET', '/api/meta')).json.clinics.find((c: any) => c.name === name).id as string;
 
 /** Follow a SMART Health Link the way a facility reader would. */
-async function readShare(link: string, recipient = 'Test Clinic') {
+async function readShare(link: string, recipient = 'Test reader', headers: H | null = null) {
   const shl = decodeShl(link);
-  const path = new URL(shl.url).pathname;
-  const m = await call(null, 'POST', path, { recipient });
-  if (m.status !== 200) return { status: m.status };
-  const fileUrl = new URL(m.json.files[0].location).pathname;
-  const f = await app.inject({ method: 'GET', url: fileUrl });
-  return { status: 200, bundle: JSON.parse(await decrypt(f.body, shl.key)), jwe: f.body };
+  const m = await call(headers, 'POST', new URL(shl.url).pathname, { recipient });
+  if (m.status !== 200) return { status: m.status, shl };
+  const f = await app.inject({ method: 'GET', url: new URL(m.json.files[0].location).pathname });
+  return { status: 200, shl, bundle: JSON.parse(await decrypt(f.body, shl.key)) };
 }
+const titles = (bundle: any) => JSON.stringify(bundle);
+
+// ---------- Accounts and access ----------
 
 test('rejects bad sign-in and protects the API', async () => {
   assert.equal((await app.inject({ method: 'POST', url: '/api/auth/login', payload: { email: DEMO_EMAIL, password: 'wrong' } })).statusCode, 401);
   assert.equal((await call(null, 'GET', '/api/me')).status, 401);
+  assert.equal((await call(null, 'GET', '/api/desk/patients')).status, 401);
+  // A patient session is not a front desk session.
+  assert.equal((await call(await signIn(), 'GET', '/api/desk/patients')).status, 401);
 });
 
-test('registration creates an account with a self profile', async () => {
-  const res = await app.inject({ method: 'POST', url: '/api/auth/register', payload: { name: 'Sam Lee', email: 'sam@example.com', password: 'longenough1' } });
-  assert.equal(res.statusCode, 200, res.body);
-  const h = { cookie: `rs_session=${res.cookies[0].value}` };
-  const profiles = await myProfiles(h);
-  assert.equal(profiles.length, 1);
-  assert.equal(profiles[0].relationship, 'self');
-  const dup = await app.inject({ method: 'POST', url: '/api/auth/register', payload: { name: 'Sam', email: 'SAM@example.com', password: 'longenough1' } });
-  assert.equal(dup.statusCode, 409);
-  const weak = await app.inject({ method: 'POST', url: '/api/auth/register', payload: { name: 'X', email: 'x@example.com', password: 'short' } });
-  assert.equal(weak.statusCode, 400);
+test('demo family: owner, child and connected parent; view-only spouse', async () => {
+  const dana = await signIn();
+  const list = await profiles(dana);
+  assert.deepEqual(list.map((p) => [p.givenName, p.access]), [['Dana', 'owner'], ['Eli', 'owner'], ['Ruth', 'full']]);
+  const sam = await signIn('sam@example.com');
+  assert.deepEqual((await profiles(sam)).map((p) => [p.givenName, p.access]), [['Sam', 'owner'], ['Dana', 'view']]);
 });
 
-test('demo account has three profiles with labeled records', async () => {
-  const h = await signIn();
-  const profiles = await myProfiles(h);
-  assert.deepEqual(profiles.map((p) => p.givenName), ['Dana', 'Ruth', 'Eli']);
-  const rec = (await call(h, 'GET', `/api/profiles/${profiles[0].id}/record`)).json;
-  const meds = rec.categories.find((c: any) => c.id === 'medications');
-  assert.ok(meds.items.length >= 3);
-  const allergies = rec.categories.find((c: any) => c.id === 'allergies').items;
-  assert.ok(allergies.some((a: any) => a.title === 'Penicillin' && a.sourceKind === 'imported'));
-  assert.ok(allergies.some((a: any) => a.title === 'Sulfa drugs' && a.sourceKind === 'patient'));
-  assert.ok(rec.sources.includes('County Hospital (Epic)'));
+test('view-only caregivers can look but not change, share or sign', async () => {
+  const sam = await signIn('sam@example.com');
+  const dana = await byName(sam, 'Dana');
+  assert.equal((await call(sam, 'GET', `/api/profiles/${dana.id}/record`)).status, 200);
+  assert.equal((await call(sam, 'POST', `/api/profiles/${dana.id}/intake`, { items: [{ kind: 'allergy', substance: 'Latex' }] })).status, 403);
+  assert.equal((await call(sam, 'POST', `/api/profiles/${dana.id}/shares`, { clinicId: await clinicId('Lakeside Urgent Care'), categories: ['allergies'], hours: 24 })).status, 403);
+  const form = (await call(sam, 'GET', `/api/profiles/${dana.id}/forms`)).json.forms.find((f: any) => f.status === 'assigned');
+  assert.equal((await call(sam, 'POST', `/api/forms/${form.id}/sign`, { answers: {}, signature: 'Sam', agreed: [] })).status, 403);
+  assert.equal((await call(sam, 'POST', `/api/profiles/${dana.id}/caregivers`, { email: 'x@example.com', level: 'full' })).status, 403);
 });
 
-test('one user cannot see another user\'s profile', async () => {
-  const dana = await myProfiles(await signIn());
-  const res = await app.inject({ method: 'POST', url: '/api/auth/register', payload: { name: 'Other Person', email: 'other@example.com', password: 'longenough1' } });
-  const other = { cookie: `rs_session=${res.cookies[0].value}` };
-  assert.equal((await call(other, 'GET', `/api/profiles/${dana[0].id}/record`)).status, 404);
-  assert.equal((await call(other, 'POST', `/api/profiles/${dana[0].id}/shares`, { facility: 'X', categories: ['allergies'], hours: 1 })).status, 404);
+test('other accounts cannot see records they have no access to', async () => {
+  const stranger = await register('Stranger Danger', 'stranger@example.com');
+  const danaId = (await byName(await signIn(), 'Dana')).id;
+  assert.equal((await call(stranger, 'GET', `/api/profiles/${danaId}/record`)).status, 404);
+  assert.equal((await call(stranger, 'GET', `/api/profiles/${danaId}/forms`)).status, 404);
 });
 
-test('intake adds patient-provided items and validates input', async () => {
-  const h = await signIn();
-  const [dana] = await myProfiles(h);
-  const ok = await call(h, 'POST', `/api/profiles/${dana.id}/intake`, {
-    items: [
-      { kind: 'medication', name: 'Vitamin D', dose: '1000 IU', frequency: 'Daily' },
-      { kind: 'condition', name: 'Seasonal allergies', since: '2015' }
-    ]
-  });
-  assert.equal(ok.status, 200);
-  assert.equal(ok.json.added, 2);
-  const bad = await call(h, 'POST', `/api/profiles/${dana.id}/intake`, { items: [{ kind: 'medication', name: '' }] });
-  assert.equal(bad.status, 400);
-  const rec = (await call(h, 'GET', `/api/profiles/${dana.id}/record`)).json;
-  const vit = rec.categories.find((c: any) => c.id === 'medications').items.find((i: any) => i.title === 'Vitamin D 1000 IU');
-  assert.equal(vit.sourceKind, 'patient');
-  assert.equal(vit.detail, 'Daily');
+test('child records: under 18 only, with guardian confirmation', async () => {
+  const dana = await signIn();
+  const kid = (y: number, ok = true) => call(dana, 'POST', '/api/profiles/child', { givenName: 'Kid', familyName: 'W', birthDate: `${y}-06-01`, authorityConfirmed: ok });
+  const thisYear = new Date().getFullYear();
+  assert.equal((await kid(thisYear - 5, false)).status, 400);
+  assert.match((await kid(thisYear - 25)).json.error, /18 or older/);
+  assert.equal((await kid(thisYear - 5)).status, 200);
 });
 
-test('import accepts demo providers and uploaded FHIR bundles', async () => {
-  const res = await app.inject({ method: 'POST', url: '/api/auth/register', payload: { name: 'Import Tester', email: 'imp@example.com', password: 'longenough1' } });
-  const h = { cookie: `rs_session=${res.cookies[0].value}` };
-  const [me] = await myProfiles(h);
-  const a = await call(h, 'POST', `/api/profiles/${me.id}/import`, { sourceId: 'county-hospital' });
-  assert.equal(a.status, 200);
-  assert.equal(a.json.added, 10);
-  const b = await call(h, 'POST', `/api/profiles/${me.id}/import`, {
-    sourceName: 'My old clinic',
-    bundle: { resourceType: 'Bundle', type: 'collection', entry: [{ resource: { resourceType: 'Immunization', status: 'completed', vaccineCode: { text: 'Tetanus' }, occurrenceDateTime: '2022-01-01' } }, { resource: { resourceType: 'Basic' } }] }
-  });
-  assert.equal(b.json.added, 1);
-  assert.equal((await call(h, 'POST', `/api/profiles/${me.id}/import`, { bundle: { nope: true } })).status, 400);
+test('connecting to an adult needs their approval; they choose the level and can remove it', async () => {
+  const pat = await register('Pat Nguyen', 'pat@example.com');
+  // Same answer whether or not an account exists, so this can't be used to find accounts.
+  assert.equal((await call(pat, 'POST', '/api/connections/request', { email: 'nobody@example.com', relationship: 'parent' })).status, 200);
+  assert.equal((await call(pat, 'POST', '/api/connections/request', { email: 'ruth@example.com', relationship: 'parent' })).status, 200);
+  assert.equal((await profiles(pat)).length, 1, 'no access before approval');
+
+  const ruth = await signIn('ruth@example.com');
+  const pending = (await call(ruth, 'GET', '/api/connections')).json.requestsToApprove;
+  assert.deepEqual(pending.map((r: any) => r.fromName).sort(), ['Pat Nguyen', 'Sam Whitfield']);
+  const patReq = pending.find((r: any) => r.fromName === 'Pat Nguyen');
+  assert.equal((await call(ruth, 'POST', `/api/connections/${patReq.id}/approve`, { level: 'view' })).status, 200);
+  const ruthForPat = await byName(pat, 'Ruth');
+  assert.equal(ruthForPat.access, 'view');
+
+  const cg = (await call(ruth, 'GET', '/api/connections')).json.caregivers.find((c: any) => c.name === 'Pat Nguyen');
+  assert.equal((await call(ruth, 'POST', `/api/connections/${cg.id}/level`, { level: 'full' })).status, 200);
+  assert.equal((await byName(pat, 'Ruth')).access, 'full');
+  assert.equal((await call(ruth, 'POST', `/api/connections/${cg.id}/remove`)).status, 200);
+  assert.equal((await call(pat, 'GET', `/api/profiles/${ruthForPat.id}/record`)).status, 404);
 });
 
-test('a share produces a working, encrypted SMART Health Link with only chosen categories', async () => {
-  const h = await signIn();
-  const [dana] = await myProfiles(h);
-  const s = await call(h, 'POST', `/api/profiles/${dana.id}/shares`, { facility: 'Prairie Valley Clinic', categories: ['allergies', 'medications'], hours: 4 });
+test('adding a caregiver: owner invites, the caregiver accepts (even if they sign up later)', async () => {
+  const dana = await signIn();
+  const eli = await byName(dana, 'Eli');
+  assert.equal((await call(dana, 'POST', `/api/profiles/${eli.id}/caregivers`, { email: 'grandpa@example.com', level: 'full' })).status, 200);
+  assert.equal((await call(dana, 'POST', `/api/profiles/${eli.id}/caregivers`, { email: 'grandpa@example.com', level: 'full' })).status, 409);
+  const grandpa = await register('Joe Whitfield', 'grandpa@example.com');
+  assert.equal((await profiles(grandpa)).length, 1, 'no access until accepted');
+  const invite = (await call(grandpa, 'GET', '/api/connections')).json.invitesToAccept[0];
+  assert.equal(invite.personName, 'Eli Whitfield');
+  assert.equal((await call(grandpa, 'POST', `/api/connections/${invite.id}/accept`)).status, 200);
+  const eliForJoe = await byName(grandpa, 'Eli');
+  assert.equal(eliForJoe.access, 'full');
+  assert.equal(eliForJoe.relationship, 'child');
+});
+
+// ---------- Sharing ----------
+
+test('share durations: 1 day, 1 week, 1 month or until stopped', async () => {
+  const dana = await signIn();
+  const eli = await byName(dana, 'Eli');
+  const lake = await clinicId('Lakeside Urgent Care');
+  const share = (hours: number | null) => call(dana, 'POST', `/api/profiles/${eli.id}/shares`, { clinicId: lake, categories: ['allergies'], hours });
+  assert.equal((await share(4)).status, 400);
+  for (const h of [24, 168, 720]) assert.equal((await share(h)).status, 200);
+  const forever = (await share(null)).json;
+  assert.equal(forever.expiresAt, null);
+  const shl = decodeShl(forever.link);
+  assert.equal(shl.flag, 'L');
+  assert.equal(shl.exp, undefined);
+});
+
+test('a share sends only chosen categories, encrypted, and stays current as the record changes', async () => {
+  const dana = await signIn();
+  const eli = await byName(dana, 'Eli');
+  const s = await call(dana, 'POST', `/api/profiles/${eli.id}/shares`, { facility: 'Ada Dental', categories: ['allergies'], hours: 24 });
   assert.equal(s.status, 200, JSON.stringify(s.json));
-  assert.ok(s.json.link.startsWith(`${BASE}/desk#shlink:/`));
   assert.ok(s.json.qrPng.startsWith('data:image/png;base64,'));
-  const shl = decodeShl(s.json.link);
-  assert.equal(shl.key.length, 43);
-  assert.ok(shl.exp! > Date.now() / 1000);
-
-  const read = await readShare(s.json.link, 'Prairie Valley Clinic front desk');
-  assert.equal(read.status, 200);
-  assert.equal(read.jwe!.includes('Penicillin'), false, 'file must be encrypted');
-  const types = read.bundle.entry.map((e: any) => e.resource.resourceType);
-  assert.equal(types[0], 'Patient');
-  assert.ok(types.includes('AllergyIntolerance'));
-  assert.ok(!types.includes('Condition'), 'conditions were not chosen');
-  assert.ok(!types.includes('DocumentReference'), 'notes were not chosen');
-  const tags = read.bundle.entry.slice(1).map((e: any) => e.resource.meta.tag[0].code);
-  assert.ok(tags.includes('imported') && tags.includes('patient-provided'));
-  const patientUrl = read.bundle.entry[0].fullUrl;
-  const allergy = read.bundle.entry.find((e: any) => e.resource.resourceType === 'AllergyIntolerance').resource;
-  assert.equal(allergy.patient.reference, patientUrl);
-
-  const events = (await call(h, 'GET', `/api/profiles/${dana.id}/events`)).json.events;
-  assert.ok(events.some((e: any) => e.kind === 'view' && e.text.includes('Prairie Valley Clinic front desk')));
-  const list = (await call(h, 'GET', `/api/profiles/${dana.id}/shares`)).json.shares;
-  assert.ok(list.find((x: any) => x.id === s.json.id).firstOpenedAt);
+  const first = await readShare(s.json.link);
+  assert.equal(first.status, 200);
+  assert.equal(first.bundle.entry[0].resource.resourceType, 'Patient');
+  assert.ok(first.bundle.entry.slice(1).every((e: any) => e.resource.resourceType === 'AllergyIntolerance'));
+  assert.ok(!titles(first.bundle).includes('Albuterol'));
+  await call(dana, 'POST', `/api/profiles/${eli.id}/intake`, { items: [{ kind: 'allergy', substance: 'Bee stings' }] });
+  assert.ok(titles((await readShare(s.json.link)).bundle).includes('Bee stings'), 'reader sees the update');
 });
 
-test('manifest requires a recipient and unknown links return 404', async () => {
-  const h = await signIn();
-  const [dana] = await myProfiles(h);
-  const s = (await call(h, 'POST', `/api/profiles/${dana.id}/shares`, { facility: 'Lakeside Urgent Care', categories: ['allergies'], hours: 1 })).json;
+test('manifest needs a recipient, allows other sites, and logs who opened it', async () => {
+  const dana = await signIn();
+  const s = (await call(dana, 'GET', `/api/profiles/${(await byName(dana, 'Dana')).id}/shares`)).json.shares.find((x: any) => x.active);
   const path = new URL(decodeShl(s.link).url).pathname;
-  assert.equal((await call(null, 'POST', path, {})).status, 400);
-  assert.equal((await call(null, 'POST', '/shl/' + 'A'.repeat(43), { recipient: 'x' })).status, 404);
-  const cors = await app.inject({ method: 'OPTIONS', url: path });
-  assert.equal(cors.headers['access-control-allow-origin'], '*');
+  const bad = await call(null, 'POST', path, {});
+  assert.equal(bad.status, 400);
+  assert.equal(bad.res.headers['access-control-allow-origin'], '*');
+  assert.equal((await call(null, 'POST', '/shl/' + 'x'.repeat(43), { recipient: 'a' })).status, 404);
+  await readShare(s.link, 'Night shift nurse');
+  const events = (await call(dana, 'GET', `/api/profiles/${(await byName(dana, 'Dana')).id}/events`)).json.events;
+  assert.ok(events.some((e: any) => e.text === 'Night shift nurse opened your shared record'));
 });
 
-test('revoked and expired shares stop working', async () => {
-  const h = await signIn();
-  const [dana] = await myProfiles(h);
-  const s = (await call(h, 'POST', `/api/profiles/${dana.id}/shares`, { facility: 'Town Family Practice', categories: ['allergies'], hours: 1 })).json;
-  assert.equal((await call(h, 'POST', `/api/shares/${s.id}/revoke`)).status, 200);
+test('stopping a share cuts off the link and the clinic at once', async () => {
+  const dana = await signIn();
+  const eli = await byName(dana, 'Eli');
+  const town = await clinicId('Town Family Practice');
+  const s = (await call(dana, 'POST', `/api/profiles/${eli.id}/shares`, { clinicId: town, categories: ['allergies'], hours: 720 })).json;
+  const desk = await deskSignIn('desk@townfamily.example');
+  assert.ok((await call(desk, 'GET', '/api/desk/patients')).json.patients.some((p: any) => p.name === 'Eli Whitfield'));
+  assert.equal((await call(dana, 'POST', `/api/shares/${s.id}/revoke`)).status, 200);
   assert.equal((await readShare(s.link)).status, 404);
-  const listed = (await call(h, 'GET', `/api/profiles/${dana.id}/shares`)).json.shares.find((x: any) => x.id === s.id);
-  assert.equal(listed.active, false);
-  assert.equal(listed.link, null);
-
-  const e = (await call(h, 'POST', `/api/profiles/${dana.id}/shares`, { facility: 'Town Family Practice', categories: ['allergies'], hours: 1 })).json;
-  db.prepare('UPDATE shares SET exp = ? WHERE id = ?').run(Math.floor(Date.now() / 1000) - 5, e.id);
-  assert.equal((await readShare(e.link)).status, 404);
+  assert.ok(!(await call(desk, 'GET', '/api/desk/patients')).json.patients.some((p: any) => p.name === 'Eli Whitfield'));
+  assert.equal((await call(desk, 'GET', `/api/desk/patients/${eli.id}`)).status, 404);
+  // Expired shares behave the same.
+  const s2 = (await call(dana, 'POST', `/api/profiles/${eli.id}/shares`, { facility: 'Somewhere', categories: ['allergies'], hours: 24 })).json;
+  db.prepare('UPDATE shares SET exp = ? WHERE id = ?').run(Math.floor(Date.now() / 1000) - 5, s2.id);
+  assert.equal((await readShare(s2.link)).status, 404);
 });
 
-test('share validation', async () => {
-  const h = await signIn();
-  const [, ruth] = await myProfiles(h);
-  assert.equal((await call(h, 'POST', `/api/profiles/${ruth.id}/shares`, { facility: '', categories: ['allergies'], hours: 1 })).status, 400);
-  assert.equal((await call(h, 'POST', `/api/profiles/${ruth.id}/shares`, { facility: 'X', categories: ['bogus'], hours: 1 })).status, 400);
-  assert.equal((await call(h, 'POST', `/api/profiles/${ruth.id}/shares`, { facility: 'X', categories: ['notes'], hours: 1 })).status, 400, 'Ruth has no notes');
-  assert.equal((await call(h, 'POST', `/api/profiles/${ruth.id}/shares`, { facility: 'X', categories: ['allergies'], hours: 0 })).status, 400);
+// ---------- Front desk ----------
+
+test('front desk sees only its sharing patients, with new information flagged', async () => {
+  const desk = await deskSignIn();
+  const me = (await call(desk, 'GET', '/api/desk/me')).json;
+  assert.equal(me.clinic.name, 'Prairie Valley Clinic');
+  const list = (await call(desk, 'GET', '/api/desk/patients')).json.patients;
+  assert.deepEqual(list.map((p: any) => p.name), ['Dana Whitfield']);
+  assert.equal(list[0].newItems, 1);
+  assert.equal(list[0].formsWaiting, 1);
+
+  const detail = (await call(desk, 'GET', `/api/desk/patients/${list[0].profileId}`)).json;
+  const fresh = detail.bundle.entry.filter((e: any) => detail.newEntries.includes(e.fullUrl));
+  assert.equal(fresh.length, 1);
+  assert.match(JSON.stringify(fresh[0]), /Vitamin D3/);
+  assert.ok(!titles(detail.bundle).includes('DocumentReference'), 'visit notes were not shared');
+
+  assert.equal((await call(desk, 'POST', `/api/desk/patients/${list[0].profileId}/pulled`)).status, 200);
+  assert.equal((await call(desk, 'GET', '/api/desk/patients')).json.patients[0].newItems, 0);
+
+  const other = await deskSignIn('desk@lakeside.example');
+  assert.equal((await call(other, 'GET', `/api/desk/patients/${list[0].profileId}`)).status, 404);
 });
 
-test('caregiver profiles need confirmed authority', async () => {
-  const h = await signIn();
-  assert.equal((await call(h, 'POST', '/api/profiles', { givenName: 'June', familyName: 'W', relationship: 'parent' })).status, 400);
-  assert.equal((await call(h, 'POST', '/api/profiles', { givenName: 'June', familyName: 'W', relationship: 'parent', authorityConfirmed: true })).status, 200);
+test('messages go both ways while sharing; the history stays with the patient afterwards', async () => {
+  const dana = await signIn();
+  const eli = await byName(dana, 'Eli');
+  const town = await clinicId('Town Family Practice');
+  const s = (await call(dana, 'POST', `/api/profiles/${eli.id}/shares`, { clinicId: town, categories: ['allergies'], hours: 24 })).json;
+  const desk = await deskSignIn('desk@townfamily.example');
+  assert.equal((await call(desk, 'POST', `/api/desk/patients/${eli.id}/messages`, { body: 'Does Eli still carry his EpiPen?' })).status, 200);
+  assert.equal((await byName(dana, 'Eli')).badges.unreadMessages, 1);
+  const t = (await call(dana, 'GET', `/api/profiles/${eli.id}/messages/${town}`)).json;
+  assert.equal(t.messages[0].body, 'Does Eli still carry his EpiPen?');
+  assert.equal((await byName(dana, 'Eli')).badges.unreadMessages, 0);
+  assert.equal((await call(dana, 'POST', `/api/profiles/${eli.id}/messages/${town}`, { body: 'Yes, always.' })).status, 200);
+  assert.equal((await call(desk, 'GET', '/api/desk/patients')).json.patients.find((p: any) => p.profileId === eli.id).unreadMessages, 1);
+
+  await call(dana, 'POST', `/api/shares/${s.id}/revoke`);
+  assert.equal((await call(desk, 'POST', `/api/desk/patients/${eli.id}/messages`, { body: 'Hello?' })).status, 404);
+  assert.equal((await call(dana, 'POST', `/api/profiles/${eli.id}/messages/${town}`, { body: 'Hi' })).status, 403);
+  const after = (await call(dana, 'GET', `/api/profiles/${eli.id}/messages/${town}`)).json;
+  assert.equal(after.canReply, false);
+  assert.equal(after.messages.length, 2);
 });
 
-test('PDF summary downloads for the share owner only', async () => {
-  const h = await signIn();
-  const [dana] = await myProfiles(h);
-  const s = (await call(h, 'POST', `/api/profiles/${dana.id}/shares`, { facility: 'Regional Medical Center', categories: ['allergies', 'medications', 'conditions'], hours: 2 })).json;
-  const pdf = await call(h, 'GET', `/api/shares/${s.id}/pdf`);
-  assert.equal(pdf.status, 200);
+test('consent forms: clinic assigns, patient signs, both can open the PDF copy', async () => {
+  const desk = await deskSignIn();
+  const dana = await signIn();
+  const danaId = (await byName(dana, 'Dana')).id;
+  assert.equal((await call(desk, 'POST', `/api/desk/patients/${danaId}/forms`, { templateId: 'release-of-information' })).status, 409, 'already waiting');
+  assert.equal((await call(desk, 'POST', `/api/desk/patients/${danaId}/forms`, { templateId: 'consent-to-treat' })).status, 200);
+  const list = (await call(dana, 'GET', `/api/profiles/${danaId}/forms`)).json.forms;
+  const consent = list.find((f: any) => f.templateId === 'consent-to-treat');
+  const full = (await call(dana, 'GET', `/api/forms/${consent.id}`)).json;
+  assert.equal(full.template.fields[0].id, 'emergencyContact');
+
+  const missing = await call(dana, 'POST', `/api/forms/${consent.id}/sign`, { answers: {}, signature: 'Dana Whitfield', agreed: [true] });
+  assert.equal(missing.status, 400);
+  const unchecked = await call(dana, 'POST', `/api/forms/${consent.id}/sign`, { answers: { emergencyContact: 'Sam, 555-0100' }, signature: 'Dana Whitfield', agreed: [false] });
+  assert.equal(unchecked.status, 400);
+  const ok = await call(dana, 'POST', `/api/forms/${consent.id}/sign`, { answers: { emergencyContact: 'Sam, 555-0100' }, signature: 'Dana Whitfield', agreed: [true] });
+  assert.equal(ok.status, 200, JSON.stringify(ok.json));
+  assert.equal(ok.json.status, 'signed');
+  assert.equal(ok.json.signerRole, 'Patient');
+
+  const pdf = await call(dana, 'GET', `/api/forms/${consent.id}/pdf`);
   assert.equal(pdf.res.headers['content-type'], 'application/pdf');
-  assert.equal(pdf.res.rawPayload.subarray(0, 5).toString(), '%PDF-');
-  const res = await app.inject({ method: 'POST', url: '/api/auth/register', payload: { name: 'Snoop', email: 'snoop@example.com', password: 'longenough1' } });
-  assert.equal((await call({ cookie: `rs_session=${res.cookies[0].value}` }, 'GET', `/api/shares/${s.id}/pdf`)).status, 404);
+  assert.ok(pdf.res.rawPayload.subarray(0, 5).toString() === '%PDF-');
+  assert.equal((await call(desk, 'GET', `/api/desk/forms/${consent.id}/pdf`)).status, 200);
+  assert.equal((await call(await deskSignIn('desk@lakeside.example'), 'GET', `/api/desk/forms/${consent.id}/pdf`)).status, 404);
 });
 
-test('deleting an item removes it from the record', async () => {
-  const h = await signIn();
-  const [, , eli] = await myProfiles(h);
-  const rec = (await call(h, 'GET', `/api/profiles/${eli.id}/record`)).json;
-  const item = rec.categories.find((c: any) => c.id === 'immunizations').items[0];
-  assert.equal((await call(h, 'DELETE', `/api/profiles/${eli.id}/resources/${item.id}`)).status, 200);
-  const after = (await call(h, 'GET', `/api/profiles/${eli.id}/record`)).json;
-  assert.equal(after.categories.find((c: any) => c.id === 'immunizations').items.length, 0);
+test('updates from a clinic wait for the patient to review them', async () => {
+  const dana = await signIn();
+  const danaId = (await byName(dana, 'Dana')).id;
+  const desk = await deskSignIn();
+  const sent = await call(desk, 'POST', `/api/desk/patients/${danaId}/send`, { items: [{ kind: 'medication', name: 'Metformin ER', dose: '750 mg', frequency: 'With dinner' }] });
+  assert.equal(sent.status, 200, JSON.stringify(sent.json));
+  const before = JSON.stringify((await call(dana, 'GET', `/api/profiles/${danaId}/record`)).json);
+  assert.ok(!before.includes('Metformin ER'), 'not in the record until accepted');
+  const items = (await call(dana, 'GET', `/api/profiles/${danaId}/inbound`)).json.items.filter((i: any) => i.status === 'pending');
+  const med = items.find((i: any) => i.title.includes('Metformin ER'));
+  assert.equal(med.clinicName, 'Prairie Valley Clinic');
+  assert.equal((await call(dana, 'POST', `/api/inbound/${med.id}/accept`)).status, 200);
+  assert.equal((await call(dana, 'POST', `/api/inbound/${med.id}/accept`)).status, 409);
+  const rec = (await call(dana, 'GET', `/api/profiles/${danaId}/record`)).json;
+  const added = rec.categories.find((c: any) => c.id === 'medications').items.find((i: any) => i.title.includes('Metformin ER'));
+  assert.equal(added.sourceName, 'Prairie Valley Clinic');
+  // The clinic's own update doesn't come back to it as "new".
+  await call(desk, 'POST', `/api/desk/patients/${danaId}/pulled`);
+  assert.equal((await call(desk, 'GET', '/api/desk/patients')).json.patients[0].newItems, 0);
+  const note = items.find((i: any) => i.category === 'Visit notes');
+  assert.equal((await call(dana, 'POST', `/api/inbound/${note.id}/decline`)).status, 200);
+});
+
+test('a front desk that opens a QR for its own clinic marks the record as pulled', async () => {
+  const dana = await signIn();
+  const eli = await byName(dana, 'Eli');
+  const lake = await clinicId('Lakeside Urgent Care');
+  const s = (await call(dana, 'POST', `/api/profiles/${eli.id}/shares`, { clinicId: lake, categories: ['allergies', 'medications'], hours: 24 })).json;
+  const desk = await deskSignIn('desk@lakeside.example');
+  const row = () => call(desk, 'GET', '/api/desk/patients').then((r) => r.json.patients.find((p: any) => p.profileId === eli.id));
+  assert.ok((await row()).newItems > 0);
+  await readShare(s.link, 'Lakeside front desk', desk);
+  assert.equal((await row()).newItems, 0);
+});
+
+// ---------- Wallet card ----------
+
+function testWalletConfig(): WalletConfig {
+  const keys = forge.pki.rsa.generateKeyPair(1024);
+  const cert = forge.pki.createCertificate();
+  cert.publicKey = keys.publicKey;
+  cert.serialNumber = '01';
+  cert.validity.notBefore = new Date(Date.now() - 864e5);
+  cert.validity.notAfter = new Date(Date.now() + 864e5);
+  const attrs = [{ name: 'commonName', value: 'Pass Type ID: pass.test.risingstar' }];
+  cert.setSubject(attrs); cert.setIssuer(attrs);
+  cert.sign(keys.privateKey, forge.md.sha256.create());
+  const p12 = forge.pkcs12.toPkcs12Asn1(keys.privateKey, [cert], 'pw', { algorithm: '3des' });
+  return {
+    passTypeId: 'pass.test.risingstar', teamId: 'ABCDE12345', p12: Buffer.from(forge.asn1.toDer(p12).getBytes(), 'binary'), p12Password: 'pw',
+    wwdr: Buffer.from(forge.pki.certificateToPem(cert))
+  };
+}
+
+/** Read a stored (uncompressed) zip into name → bytes. */
+function unzip(buf: Buffer) {
+  const out: Record<string, Buffer> = {};
+  let i = 0;
+  while (buf.readUInt32LE(i) === 0x04034b50) {
+    const size = buf.readUInt32LE(i + 18), nameLen = buf.readUInt16LE(i + 26), extra = buf.readUInt16LE(i + 28);
+    const name = buf.subarray(i + 30, i + 30 + nameLen).toString();
+    const data = buf.subarray(i + 30 + nameLen + extra, i + 30 + nameLen + extra + size);
+    assert.equal(zlib.crc32(data), buf.readUInt32LE(i + 14), `crc of ${name}`);
+    out[name] = data;
+    i += 30 + nameLen + extra + size;
+  }
+  return out;
+}
+
+test('wallet card: Apple Wallet answers 501 until configured, then builds a signed pass', async () => {
+  const dana = await signIn();
+  const eli = await byName(dana, 'Eli');
+  const card = (await call(dana, 'POST', `/api/profiles/${eli.id}/shares`, { categories: ['allergies', 'medications', 'conditions', 'insurance'], isCard: true })).json;
+  assert.equal(card.isCard, true);
+  const off = await call(dana, 'GET', `/api/shares/${card.id}/pkpass`);
+  assert.equal(off.status, 501);
+  assert.match(off.json.error, /Apple Developer/);
+
+  const walletApp = await buildApp({ baseUrl: BASE, wallet: testWalletConfig() });
+  try {
+    await seedDemo(walletApp.db);
+    const login = await walletApp.app.inject({ method: 'POST', url: '/api/auth/login', payload: { email: DEMO_EMAIL, password: DEMO_PASSWORD } });
+    const h = { cookie: `rs_session=${login.cookies[0].value}` };
+    assert.equal((await walletApp.app.inject({ method: 'GET', url: '/api/meta' })).json().walletEnabled, true);
+    const me = (await walletApp.app.inject({ method: 'GET', url: '/api/me', headers: h })).json();
+    const eli2 = me.profiles.find((p: any) => p.givenName === 'Eli');
+    const c2 = (await walletApp.app.inject({ method: 'POST', url: `/api/profiles/${eli2.id}/shares`, headers: h, payload: { categories: ['allergies'], isCard: true } })).json();
+    const res = await walletApp.app.inject({ method: 'GET', url: `/api/shares/${c2.id}/pkpass`, headers: h });
+    assert.equal(res.statusCode, 200, res.body);
+    assert.equal(res.headers['content-type'], 'application/vnd.apple.pkpass');
+    const files = unzip(res.rawPayload);
+    for (const f of ['pass.json', 'manifest.json', 'signature', 'icon.png', 'logo.png']) assert.ok(files[f], `has ${f}`);
+    const manifest = JSON.parse(files['manifest.json'].toString());
+    for (const [name, hash] of Object.entries(manifest)) assert.equal(crypto.createHash('sha1').update(files[name]).digest('hex'), hash);
+    const pass = JSON.parse(files['pass.json'].toString());
+    assert.equal(pass.barcodes[0].format, 'PKBarcodeFormatQR');
+    assert.equal(decodeShl(pass.barcodes[0].message).url.endsWith(c2.id), true);
+    assert.match(pass.generic.auxiliaryFields[0].value, /Peanuts/);
+    // The signature is a PKCS #7 SignedData structure over the manifest.
+    const p7 = forge.pkcs7.messageFromAsn1(forge.asn1.fromDer(forge.util.createBuffer(files['signature'].toString('binary')))) as any;
+    assert.equal(p7.certificates.length, 2);
+  } finally {
+    await walletApp.app.close();
+  }
+});
+
+test('share PDF and deleting items follow access rules', async () => {
+  const dana = await signIn();
+  const ruth = await byName(dana, 'Ruth');
+  const s = (await call(dana, 'GET', `/api/profiles/${ruth.id}/shares`)).json.shares[0];
+  assert.equal(s.expiresAt, null);
+  const pdf = await call(dana, 'GET', `/api/shares/${s.id}/pdf`);
+  assert.equal(pdf.res.headers['content-type'], 'application/pdf');
+  const stranger = await register('Nosy Neighbor', 'nosy@example.com');
+  assert.equal((await call(stranger, 'GET', `/api/shares/${s.id}/pdf`)).status, 404);
+  const rec = (await call(dana, 'GET', `/api/profiles/${ruth.id}/record`)).json;
+  const item = rec.categories.find((c: any) => c.items.length).items[0];
+  assert.equal((await call(dana, 'DELETE', `/api/profiles/${ruth.id}/resources/${item.id}`)).status, 200);
+  assert.equal((await call(dana, 'DELETE', `/api/profiles/${ruth.id}/resources/${item.id}`)).status, 404);
 });

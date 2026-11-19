@@ -16,3 +16,10 @@
 .choice button[aria-pressed="true"].no { background: var(--coral-soft); color: var(--coral); }
 .actions { display: flex; flex-wrap: wrap; gap: 10px; }
 @media print { .desk .no-print { display: none !important; } .desk-grid { grid-template-columns: 1fr; } }
+.desk-tabs { display: flex; gap: 6px; border-bottom: 1px solid var(--line); flex-wrap: wrap; }
+.desk-tabs button { background: none; border: 0; border-bottom: 3px solid transparent; padding: 10px 14px; font-weight: 700; color: var(--muted); display: inline-flex; align-items: center; gap: 6px; margin-bottom: -1px; }
+.desk-tabs button[aria-selected="true"] { color: var(--ink); border-bottom-color: var(--coral); }
+.desk-flags { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; justify-content: flex-end; }
+.desk .navrow { padding: 16px 18px; }
+.desk .compose textarea { min-height: 60px; }
+@media (max-width: 640px) { .desk .navrow { flex-direction: column; align-items: flex-start; } .desk-flags { justify-content: flex-start; } }

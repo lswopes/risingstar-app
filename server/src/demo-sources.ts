@@ -74,12 +74,13 @@ export const DEMO_SOURCES: DemoSource[] = [
   }
 ];
 
-export const FACILITIES = [
-  'Prairie Valley Clinic',
-  'County Hospital Emergency Room',
-  'Regional Medical Center',
-  'Town Family Practice',
-  'Lakeside Urgent Care'
+/** Demo clinics on RisingStar, each with a front desk sign-in (password: risingstar-demo). */
+export const DEMO_CLINICS = [
+  { name: 'Prairie Valley Clinic', email: 'desk@prairievalley.example', staff: 'Maria Lopez' },
+  { name: 'County Hospital Emergency Room', email: 'desk@countyer.example', staff: 'Front desk' },
+  { name: 'Regional Medical Center', email: 'desk@regional.example', staff: 'Front desk' },
+  { name: 'Town Family Practice', email: 'desk@townfamily.example', staff: 'Front desk' },
+  { name: 'Lakeside Urgent Care', email: 'desk@lakeside.example', staff: 'Front desk' }
 ];
 
 export function getDemoSource(id: string) {

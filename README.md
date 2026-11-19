@@ -2,7 +2,9 @@
 
 A patient-controlled health record hub. Patients gather their records once, then share
 them at check-in with a QR code. The front desk scans it, reviews each item, and sends
-what it accepts into its own EHR in the format that EHR takes.
+what it accepts into its own EHR in the format that EHR takes. While a patient keeps
+sharing, the clinic and the patient stay connected: messages, consent forms and updates
+flow both ways.
 
 > **Prototype. Fictional data only.** Never load real patient information into this
 > build. It has not been through a security review and is not hosted to HIPAA standards.
@@ -10,26 +12,35 @@ what it accepts into its own EHR in the format that EHR takes.
 ## What works
 
 **Patient app** (installable web app, built for phones)
-- Create an account or sign in with the demo account
-- One record per person: yourself, plus children, parents or others you care for
-  (you confirm you have authority to manage their information)
-- Import from four fictional providers (Epic, MEDITECH, TruBridge and a pharmacy), upload
-  a FHIR R4 Bundle, or type in medications, allergies, conditions and insurance yourself
-- Every item shows where it came from: *Imported* from a provider, or *Patient-provided*
-- Share at check-in: pick the facility, choose which categories (visit notes stay off
-  unless you turn them on), pick 1 hour, 4 hours or 1 day, and get a QR code
-- See the moment the clinic opens it, end the share early, or download a PDF summary
-- Activity log of every share and every time a record was opened, and by whom
-- Printable wallet card for emergencies, valid one year, cancellable at any time
+- Records for yourself and for the people you care for:
+  - **Add a child** (under 18): you manage the record as parent or guardian
+  - **Connect to an adult's account**: they get a request and must approve it, choosing
+    *view only* or *full access*
+  - **Add a caregiver** to your own record (or your child's): they accept the invitation;
+    you can change their access or remove it at any time
+- Import from four fictional providers, upload a FHIR R4 Bundle, or type information in.
+  Every item shows where it came from
+- Share at check-in for **1 day, 1 week, 1 month, or until you stop**. Visit notes stay
+  off unless you turn them on. The clinic sees updates for as long as you share
+- **Activity → Who has access now**: every clinic (and wallet card) with access, with
+  *Stop sharing* that takes effect immediately; plus the full history
+- **Inbox**: messages with clinics, consent forms to fill in and sign (with a PDF copy
+  you can open any time), and updates clinics sent for your record, which you add or decline
+- Wallet card for emergencies with **Add to Apple Wallet** and **Print**
+  (Apple Wallet needs a certificate first; see [docs/APPLE_WALLET.md](docs/APPLE_WALLET.md))
 
-**Front desk console** (`/desk`, for a desktop or tablet at check-in)
-- Scan the QR with a webcam, upload a photo of it, or paste the link
-- The record is decrypted in the browser; the server never sends it in the clear
-- Items grouped by category and labelled by source; accept or reject each one
-- Download the accepted items as FHIR R4, or as an HL7 v2 ADT^A08 message (preview), or print
-
-Shares use the **SMART Health Links** standard (HL7 SMART Health Cards and Links IG), the
-same one behind the CMS *Kill the Clipboard* initiative, so other compliant readers can open them.
+**Front desk** (`/desk`, for a desktop or tablet at check-in)
+- **Scan QR code**: webcam, photo upload or pasted link. Works without signing in, so
+  emergency staff can read a wallet card. Accept or reject each item; download FHIR R4 or
+  HL7 v2 (preview); print
+- **Patients** (clinic sign-in): everyone currently sharing with the clinic, flagged with
+  *new to upload*, *new message* and *unsigned forms*. For each patient:
+  - **Record**: new items since your last download, highlighted, with a *New only* filter
+  - **Messages** with the patient
+  - **Consent forms**: send one of four sample forms; see status; open the signed PDF
+  - **Send to patient**: visit summaries, lab results, medications, allergies,
+    conditions, or a FHIR file from your EHR
+  - Everything disappears the moment the patient stops sharing or the share ends
 
 ## Run it
 
@@ -40,30 +51,32 @@ npm install
 npm run demo
 ```
 
-Then open:
+| Open | Sign in as (password `risingstar-demo` for all) |
+|---|---|
+| Patient app: <http://localhost:3000> | `dana@example.com` — Dana, with her son Eli and her mother Ruth |
+| | `ruth@example.com` — Ruth; Sam's request to connect is waiting for her |
+| | `sam@example.com` — Sam, view-only caregiver on Dana's record |
+| Front desk: <http://localhost:3000/desk> | `desk@prairievalley.example` — already has Dana sharing, with a message, a form and new information |
+| | `desk@townfamily.example`, `desk@regional.example`, `desk@lakeside.example`, `desk@countyer.example` |
 
-- Patient app: <http://localhost:3000> — sign in as `dana@example.com` / `risingstar-demo`
-- Front desk: <http://localhost:3000/desk>
+Use two browser windows (or a normal and a private window) to be the patient and the
+front desk at the same time. See [docs/DEMO_SCRIPT.md](docs/DEMO_SCRIPT.md) for a guided walk-through.
 
-Try it: in the patient app tap **Share at check-in → Create QR code**. On the front desk
-page click **Upload a photo of the QR** with a screenshot of it, or **Copy link instead**
-in the app and paste it at the desk.
+The demo data is created on first run. Reset it with `npm run seed`. Databases from the
+first prototype are rebuilt automatically.
 
-To scan with a real phone on the same Wi-Fi, start it with your computer's address so the
-links point there, e.g. `BASE_URL=http://192.168.1.20:3000 npm run demo`, then open that
-address on the phone. Phone browsers only allow the camera on `https://` or `localhost`,
-so for the camera scanner use a tunnel with HTTPS (e.g. `cloudflared tunnel --url http://localhost:3000`)
-and set `BASE_URL` to the tunnel's address.
-
-The demo data is created on first run. Reset it with `npm run seed`.
+To scan with a real phone on the same Wi-Fi, start with your computer's address so links
+point there: `BASE_URL=http://192.168.1.20:3000 npm run demo`. Phone browsers only allow
+the camera on `https://` or `localhost`, so for the desk's camera scanner use an HTTPS
+tunnel (e.g. `cloudflared tunnel --url http://localhost:3000`) and set `BASE_URL` to it.
 
 ### Development
 
 ```bash
 npm run dev        # API on :3000 with reload, web app on :5173 with hot reload
-npm test           # 13 API tests (auth, isolation, sharing, encryption, expiry, revoke…)
+npm test           # 18 API tests: access rules, caregivers, sharing, desk, forms, messages, Wallet pass
 npm run typecheck
-npm run e2e        # full browser walk-through; needs the server running and Playwright
+npm run e2e        # browser walk-through; needs a fresh demo server running and Playwright
 ```
 
 After `npm run build`, restart the server so it picks up the new files.
@@ -76,15 +89,13 @@ After `npm run build`, restart the server so it picks up the new files.
 | `BASE_URL` | `http://localhost:PORT` | Public address put inside share links |
 | `DB_FILE` | `server/data/risingstar.db` | SQLite database file |
 | `SEED_DEMO` | `true` | Create the demo family on first start |
+| `WALLET_*` | unset | Apple Wallet signing; see [docs/APPLE_WALLET.md](docs/APPLE_WALLET.md) |
 
 ## Layout
 
 ```
-server/   Node + Fastify API, SQLite, SMART Health Link encryption, PDF, tests
-web/      React app: patient app (index.html) and front desk console (desk.html)
+server/   Node + Fastify API, SQLite, SMART Health Links, forms, messages, Wallet passes, tests
+web/      React app: patient app (index.html) and front desk (desk.html)
 scripts/  end-to-end browser test
-docs/     ARCHITECTURE.md — how it fits together, and what production needs
+docs/     ARCHITECTURE.md, APPLE_WALLET.md, DEMO_SCRIPT.md
 ```
-
-See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the design, the data flow, the known
-limits of this prototype and the path to a pilot.

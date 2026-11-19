@@ -6,7 +6,7 @@ import { CATEGORIES, forRecipient, summarize, type ProfileRow, type ResourceRow 
 export function sharePdf(
   profile: ProfileRow,
   rows: ResourceRow[],
-  info: { facility: string; createdAt: string; exp: number }
+  info: { facility: string; createdAt: string; exp: number | null }
 ): Promise<Buffer> {
   return new Promise((resolve, reject) => {
     const doc = new PDFDocument({ size: 'LETTER', margin: 54, info: { Title: 'RisingStar health summary' } });
@@ -24,7 +24,7 @@ export function sharePdf(
     doc.fillColor(ink).fontSize(20).text(`${profile.given_name} ${profile.family_name}`);
     if (profile.birth_date) doc.fillColor(muted).fontSize(10).text(`Date of birth: ${profile.birth_date}`);
     doc.fillColor(muted).fontSize(10).text(
-      `Shared with ${info.facility} on ${info.createdAt.slice(0, 10)}. Share expires ${new Date(info.exp * 1000).toISOString().slice(0, 16).replace('T', ' ')} UTC.`
+      `Shared with ${info.facility} on ${info.createdAt.slice(0, 10)}. ` + (info.exp === null ? 'Shared until the patient stops sharing.' : `Share ends ${new Date(info.exp * 1000).toISOString().slice(0, 16).replace('T', ' ')} UTC.`)
     );
     doc.moveDown(0.6);
     doc.fillColor(ink).fontSize(9).text(

@@ -1,10 +1,7 @@
-// End-to-end check in a real browser (Playwright). Start the server first
-// (`npm run demo`), then run `npm run e2e`. Set BASE_URL to test another host.
-// Flow: sign in → create a share → screenshot the QR → front desk decodes that
-// image, decrypts the record → patient sees "opened" → patient ends the share
-// → the same link no longer works.
+// End-to-end check in a real browser (Playwright). Start the server on a fresh demo
+// database first (`npm run seed && npm run demo`), then run `npm run e2e`.
+// Set BASE_URL to test another host. Screenshots land in e2e-screenshots/.
 import fs from 'node:fs';
-
 import { createRequire } from 'node:module';
 import { execSync } from 'node:child_process';
 
@@ -19,91 +16,224 @@ if (!chromium) {
 
 const BASE = process.env.BASE_URL || 'http://localhost:3000';
 const OUT = 'e2e-screenshots';
+const PASSWORD = 'risingstar-demo';
 fs.mkdirSync(OUT, { recursive: true });
 const step = (msg) => console.log('✓', msg);
-const fail = (msg) => { console.error('✗', msg); process.exit(1); };
+const fail = (msg) => { throw new Error(msg); };
 
 const browser = await chromium.launch();
 const errors = [];
+let shot = 0;
+const snap = (page, name, full = false) => page.screenshot({ path: `${OUT}/${String(++shot).padStart(2, '0')}-${name}.png`, fullPage: full });
+
+async function phone(email) {
+  const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 3 });
+  const page = await ctx.newPage();
+  page.on('pageerror', (e) => errors.push(`${email}: ${e.message}`));
+  await page.goto(BASE + '/');
+  await page.getByLabel('Email').fill(email);
+  await page.getByLabel('Password').fill(PASSWORD);
+  await page.getByRole('button', { name: 'Sign in' }).click();
+  await page.getByRole('navigation', { name: 'Main' }).waitFor();
+  return page;
+}
+
+async function deskPage(email) {
+  const ctx = await browser.newContext({ viewport: { width: 1280, height: 900 }, acceptDownloads: true });
+  const page = await ctx.newPage();
+  page.on('pageerror', (e) => errors.push(`desk ${email ?? ''}: ${e.message}`));
+  await page.goto(BASE + '/desk');
+  if (email) {
+    await page.getByRole('button', { name: 'Clinic sign-in' }).click();
+    await page.getByLabel('Email').fill(email);
+    await page.getByLabel('Password').fill(PASSWORD);
+    await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+    await page.getByRole('heading', { name: 'Patients sharing with your clinic' }).waitFor();
+  }
+  return page;
+}
+const go = (page, route) => page.evaluate((r) => { location.hash = '/' + r; }, route);
+
 try {
-  const patient = await browser.newPage({ viewport: { width: 390, height: 844 } });
-  patient.on('pageerror', (e) => errors.push('patient: ' + e.message));
-  await patient.goto(BASE + '/');
-  await patient.getByRole('button', { name: 'Sign in' }).click();
-  await patient.getByText('Hi, Dana.').waitFor();
-  await patient.screenshot({ path: `${OUT}/01-home.png` });
-  step('signed in as the demo patient');
+  // ---------- Patient: inbox from Prairie Valley Clinic ----------
+  const dana = await phone('dana@example.com');
+  await dana.getByText('Hi, Dana.').waitFor();
+  await dana.getByText('1 form to sign').waitFor();
+  await snap(dana, 'home');
+  step('Dana signs in; home shows a form to sign, updates to review and a message');
 
-  await patient.goto(BASE + '/#/record');
-  await patient.getByRole('button', { name: /Allergies/ }).click();
-  await patient.getByText('Penicillin').first().waitFor();
-  await patient.screenshot({ path: `${OUT}/02-record.png`, fullPage: true });
-  step('record shows imported and patient-provided items');
+  await go(dana, 'inbox');
+  await dana.getByText('Updates to review').waitFor();
+  await snap(dana, 'inbox', true);
+  await dana.getByRole('link', { name: /Authorization to release health information/ }).click();
+  await dana.getByLabel('Release to (person or organization) *').fill('County Hospital imaging department');
+  await dana.getByLabel('Imaging reports').check();
+  await dana.getByLabel('Purpose *').fill('Continuing care');
+  await dana.getByLabel('This authorization ends on *').fill('2027-12-31');
+  await dana.getByRole('button', { name: 'Sign form' }).click();
+  await dana.getByText('Check each statement').waitFor();
+  for (const box of await dana.getByRole('checkbox', { name: /I understand/ }).all()) await box.check();
+  await dana.getByLabel(/Type your full name to sign/).fill('Dana Whitfield');
+  await snap(dana, 'form-filled', true);
+  await dana.getByRole('button', { name: 'Sign form' }).click();
+  await dana.getByText('Signed forms').waitFor();
+  step('Dana fills in and signs the release form (validation enforced)');
 
-  await patient.goto(BASE + '/#/share');
-  await patient.getByLabel('Facility', { exact: true }).selectOption('Prairie Valley Clinic');
-  await patient.getByRole('button', { name: 'Create QR code' }).click();
-  const qr = patient.getByAltText('QR code for your shared record');
+  const a1c = dana.locator('.item', { hasText: 'Hemoglobin A1c' });
+  await a1c.getByRole('button', { name: 'Add to record' }).click();
+  await dana.getByText('Added Hemoglobin A1c to the record').waitFor();
+  step('Dana accepts the lab result the clinic sent');
+
+  await dana.getByRole('link', { name: /Prairie Valley Clinic/ }).click();
+  await dana.getByText('could you sign the release form').waitFor();
+  await dana.getByLabel('Message').fill('Signed it just now. See you Monday!');
+  await dana.getByRole('button', { name: 'Send' }).click();
+  await dana.getByText('Signed it just now').waitFor();
+  await snap(dana, 'thread');
+  step('Dana reads and answers the clinic message');
+
+  // ---------- Patient: share with another clinic ----------
+  await go(dana, 'share');
+  await dana.getByLabel('Clinic', { exact: true }).selectOption({ label: 'Town Family Practice' });
+  await dana.getByRole('button', { name: '1 month' }).click();
+  await snap(dana, 'share-options', true);
+  await dana.getByRole('button', { name: 'Create QR code' }).click();
+  const qr = dana.getByAltText('QR code for your shared record');
   await qr.waitFor();
-  await patient.screenshot({ path: `${OUT}/03-share-qr.png` });
-  const qrPng = `${OUT}/qr-only.png`;
-  await qr.screenshot({ path: qrPng });
-  step('created a share and showed its QR code');
+  await qr.screenshot({ path: `${OUT}/qr-only.png` });
+  await snap(dana, 'share-qr');
+  step('Dana shares with Town Family Practice for 1 month');
 
-  const desk = await browser.newPage({ viewport: { width: 1280, height: 900 } });
-  desk.on('pageerror', (e) => errors.push('desk: ' + e.message));
-  await desk.goto(BASE + '/desk');
-  await desk.getByLabel(/Your name or desk/).fill('Prairie Valley Clinic front desk');
-  await desk.locator('input[type=file]').setInputFiles(qrPng);
-  await desk.getByRole('heading', { name: 'Dana Whitfield' }).waitFor({ timeout: 10000 });
-  await desk.getByRole('heading', { name: 'Allergies' }).waitFor();
-  if (await desk.getByRole('heading', { name: 'Visit notes' }).count()) fail('visit notes were shared although they are off by default');
-  await desk.screenshot({ path: `${OUT}/04-desk.png`, fullPage: true });
-  step('front desk decoded the QR image and decrypted the record (notes withheld)');
+  // ---------- Desk: Town Family Practice scans ----------
+  const town = await deskPage('desk@townfamily.example');
+  await town.getByRole('tab', { name: 'Scan QR code' }).click();
+  await town.locator('input[type=file]').setInputFiles(`${OUT}/qr-only.png`);
+  await town.getByRole('heading', { name: 'Dana Whitfield' }).waitFor({ timeout: 10000 });
+  await snap(town, 'desk-scan', true);
+  await dana.getByText(/Opened by the clinic/).waitFor({ timeout: 10000 });
+  await town.getByRole('tab', { name: /Patients/ }).click();
+  await town.getByRole('button', { name: 'Open Dana Whitfield' }).waitFor();
+  step('Town Family Practice scans the QR; Dana appears in its patient list, and Dana sees it was opened');
 
-  const [dl] = await Promise.all([desk.waitForEvent('download'), desk.getByRole('button', { name: 'Download FHIR R4' }).click()]);
+  // ---------- Desk: Prairie Valley Clinic patient contact ----------
+  const pv = await deskPage('desk@prairievalley.example');
+  const danaRow = pv.getByRole('button', { name: 'Open Dana Whitfield' });
+  await danaRow.getByText('1 new to upload').waitFor();
+  await danaRow.getByText('1 new message').waitFor();
+  await snap(pv, 'desk-patients');
+  await danaRow.click();
+  await pv.getByText('since your last download').waitFor();
+  if (!(await pv.getByText('Vitamin D3').isVisible())) fail('new item not shown');
+  if (await pv.getByText('Metformin 500 mg').isVisible()) fail('"New only" should hide older items');
+  await snap(pv, 'desk-new-info', true);
+  const [dl] = await Promise.all([pv.waitForEvent('download'), pv.getByRole('button', { name: 'Download FHIR R4' }).click()]);
   const bundle = JSON.parse(fs.readFileSync(await dl.path(), 'utf8'));
-  if (bundle.resourceType !== 'Bundle' || bundle.entry[0].resource.resourceType !== 'Patient') fail('FHIR export is not a Bundle with a Patient first');
-  const patientUrl = bundle.entry[0].fullUrl;
-  const dangling = bundle.entry.slice(1).filter((e) => ![e.resource.subject, e.resource.patient, e.resource.beneficiary].some((r) => r?.reference === patientUrl));
-  if (dangling.length) fail(`${dangling.length} exported resources do not reference the Patient`);
-  const [dl2] = await Promise.all([desk.waitForEvent('download'), desk.getByRole('button', { name: /HL7 v2/ }).click()]);
-  const hl7 = fs.readFileSync(await dl2.path(), 'utf8');
-  if (!hl7.startsWith('MSH|') || !hl7.includes('\rAL1|')) fail('HL7 v2 export is missing MSH or AL1 segments');
-  step(`exported ${bundle.entry.length - 1} items as FHIR R4 and as HL7 v2`);
+  if (bundle.entry.length !== 2 || !JSON.stringify(bundle).includes('Vitamin D3')) fail('export should hold the patient and the one new item');
+  await pv.getByText('Nothing new since your last download.').waitFor();
+  step('Prairie Valley sees "1 new to upload", downloads just the new item, and the flag clears');
 
-  await patient.getByText(/Opened by the clinic/).waitFor({ timeout: 10000 });
-  step('patient saw that the clinic opened the share');
+  await pv.getByRole('tab', { name: /Messages/ }).click();
+  await pv.getByText('Signed it just now').waitFor();
+  await pv.getByLabel('Message to Dana').fill('Thanks Dana! We sent the consent to treat form for Monday too.');
+  await pv.getByRole('button', { name: 'Send' }).click();
+  await pv.getByText('We sent the consent to treat form').waitFor();
+  await pv.getByRole('tab', { name: 'Consent forms' }).click();
+  await pv.locator('.item', { hasText: 'Authorization to release' }).getByText('Signed', { exact: true }).waitFor();
+  await pv.getByLabel('Form', { exact: true }).selectOption({ label: 'Consent to treatment' });
+  await pv.getByRole('button', { name: 'Send form' }).click();
+  await pv.getByText('Sent. The patient can fill it in').waitFor();
+  await snap(pv, 'desk-forms', true);
+  await pv.getByRole('tab', { name: 'Send to patient' }).click();
+  await pv.getByRole('button', { name: 'Medication' }).click();
+  await pv.getByLabel('Medication').fill('Lisinopril');
+  await pv.getByLabel('Dose').fill('20 mg');
+  await pv.getByLabel('How often').fill('Once daily (dose increased)');
+  await pv.getByRole('button', { name: '+ Add to list' }).click();
+  await pv.getByRole('button', { name: /Send 1 to Dana/ }).click();
+  await pv.getByText(/Sent 1 item/).waitFor();
+  await snap(pv, 'desk-send', true);
+  step('Prairie Valley replies, sends a consent form and a medication update');
 
-  const link = await patient.evaluate(async () => {
-    const me = await (await fetch('/api/me')).json();
-    const r = await (await fetch(`/api/profiles/${me.profiles[0].id}/shares`)).json();
-    return r.shares[0].link;
-  });
-  await patient.getByRole('button', { name: 'End share now' }).click();
-  await patient.getByText('You ended this share.').waitFor();
-  await desk.getByRole('button', { name: 'Next patient' }).click();
-  await desk.getByLabel('Or paste the link').fill(link);
-  await desk.getByRole('button', { name: 'Open link' }).click();
-  await desk.getByText(/no longer available/).waitFor();
-  step('after the patient ended the share, the link stopped working');
+  await go(dana, 'inbox');
+  await dana.reload();
+  await dana.getByRole('link', { name: /Consent to treatment/ }).waitFor();
+  await dana.locator('.item', { hasText: 'Lisinopril 20 mg' }).getByRole('button', { name: 'Add to record' }).waitFor();
+  step('the new form and update arrive in Dana\'s inbox');
 
-  await patient.goto(BASE + '/#/activity');
-  await patient.getByText('Prairie Valley Clinic front desk opened your shared record').waitFor();
-  await patient.screenshot({ path: `${OUT}/05-activity.png`, fullPage: true });
-  step('activity log names who opened the record');
+  // ---------- Patient: who has access, stop sharing ----------
+  await go(dana, 'activity');
+  await dana.getByRole('heading', { name: 'Who has access now' }).waitFor();
+  await snap(dana, 'activity-access', true);
+  const townItem = dana.locator('.item', { hasText: 'Town Family Practice' }).first();
+  await townItem.getByRole('button', { name: 'Stop sharing' }).click();
+  await townItem.getByRole('button', { name: 'Yes, stop sharing' }).click();
+  await dana.getByRole('status').getByText('Stopped sharing with Town Family Practice').waitFor();
+  await town.getByRole('button', { name: 'Open Dana Whitfield' }).click().catch(() => {});
+  await town.getByText(/No longer sharing|No patients are sharing/).first().waitFor({ timeout: 20000 });
+  step('Dana stops sharing with Town Family Practice; their desk loses access');
 
-  await patient.goto(BASE + '/#/profiles');
-  await patient.getByRole('button', { name: /Eli Whitfield/ }).click();
-  await patient.getByText("Eli's record").waitFor();
-  await patient.goto(BASE + '/#/card');
-  await patient.getByRole('button', { name: 'Create wallet card' }).click();
-  await patient.getByAltText('Wallet card QR code').waitFor();
-  await patient.screenshot({ path: `${OUT}/06-wallet-card.png` });
-  step('caregiver switched to a child profile and made a wallet card');
+  // ---------- Caregivers ----------
+  const ruth = await phone('ruth@example.com');
+  await ruth.getByText('1 caregiver request waiting for you').click();
+  const samReq = ruth.locator('.item', { hasText: 'Sam Whitfield wants access' });
+  await samReq.getByText('View only').click();
+  await snap(ruth, 'ruth-approve', true);
+  await samReq.getByRole('button', { name: 'Approve' }).click();
+  await ruth.getByText('Access approved').waitFor();
+  await ruth.getByText('People with access to your records').waitFor();
+  await snap(ruth, 'ruth-caregivers', true);
+  step('Ruth approves Sam\'s request with view-only access');
+
+  const sam = await phone('sam@example.com');
+  await go(sam, 'people');
+  await sam.getByRole('button', { name: /Ruth Whitfield/ }).click();
+  await sam.getByText(/view-only access to Ruth/).waitFor();
+  if (await sam.getByRole('button', { name: 'Share at check-in' }).count()) fail('view-only caregiver should not see Share');
+  await snap(sam, 'sam-view-only');
+  step('Sam can open Ruth\'s record view-only, without share controls');
+
+  await go(dana, 'people');
+  await dana.getByRole('button', { name: /Add a child/ }).click();
+  await dana.getByLabel('First name').fill('Maya');
+  await dana.getByLabel('Last name').fill('Whitfield');
+  await dana.getByLabel('Date of birth').fill('2001-03-03');
+  await dana.getByText("I am this child's parent").click();
+  await dana.getByRole('button', { name: 'Add child' }).click();
+  await dana.getByText(/18 or older/).waitFor();
+  await dana.getByLabel('Date of birth').fill('2020-03-03');
+  await dana.getByRole('button', { name: 'Add child' }).click();
+  await dana.getByRole('heading', { name: "Maya's record" }).waitFor();
+  step('adding an adult as a "child" is refused; a real child is added');
+
+  await go(dana, 'people');
+  await dana.getByRole('button', { name: /Add a caregiver/ }).click();
+  await dana.getByLabel('Whose record').selectOption({ label: "Eli's" });
+  await dana.getByLabel("Caregiver's email address").fill('grandpa@example.com');
+  await dana.getByRole('radio', { name: /^Full access/ }).check();
+  await dana.getByRole('button', { name: 'Send invitation' }).click();
+  await dana.getByText('Invitation not accepted yet').waitFor();
+  await dana.getByRole('button', { name: /Connect to an adult/ }).click();
+  await dana.getByLabel('Their email address').fill('aunt.jo@example.com');
+  await dana.getByRole('button', { name: 'Send request' }).click();
+  await dana.getByText('Waiting for approval').waitFor();
+  await snap(dana, 'people', true);
+  step('Dana invites a caregiver for Eli and sends a connection request to another adult');
+
+  // ---------- Wallet card ----------
+  await dana.getByRole('button', { name: /Eli Whitfield/ }).click();
+  await go(dana, 'card');
+  await dana.getByRole('button', { name: 'Create wallet card' }).click();
+  await dana.getByAltText('Wallet card QR code').waitFor();
+  await dana.getByRole('button', { name: 'Add to Apple Wallet' }).click();
+  await dana.getByText(/Apple Wallet is not set up on this server yet/).waitFor();
+  await snap(dana, 'wallet-card');
+  step('Eli\'s wallet card shows Add to Apple Wallet (explains setup) and Print');
 
   if (errors.length) fail('page errors:\n' + errors.join('\n'));
   console.log(`\nAll end-to-end checks passed. Screenshots are in ${OUT}/`);
+} catch (e) {
+  console.error('✗', e.message);
+  process.exitCode = 1;
 } finally {
   await browser.close();
 }

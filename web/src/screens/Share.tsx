@@ -1,10 +1,9 @@
 import { useEffect, useState } from 'react';
 import { api, type Share } from '../api';
 import type { Ctx } from '../App';
-import { ErrorBox, Field, Toggle } from '../ui';
+import { ErrorBox, Field, Toggle, ViewOnlyNote } from '../ui';
 import { timeLeft, when } from '../lib/format';
 
-const DURATIONS = [{ h: 1, label: '1 hour' }, { h: 4, label: '4 hours' }, { h: 24, label: '1 day' }];
 const OTHER = '__other__';
 
 function useNow(ms = 1000) {
@@ -14,65 +13,68 @@ function useNow(ms = 1000) {
 }
 
 export function ShareScreen({ ctx }: { ctx: Ctx }) {
-  const { meta, profileId } = ctx;
-  const [shares, setShares] = useState<Share[]>([]);
+  const { meta, profileId, profile } = ctx;
   const [current, setCurrent] = useState<Share | null>(null);
-  const [facility, setFacility] = useState(meta.facilities[0]);
+  const [clinicId, setClinicId] = useState(meta.clinics.find((c) => c.name === 'Prairie Valley Clinic')?.id ?? meta.clinics[0]?.id ?? OTHER);
   const [otherName, setOtherName] = useState('');
   const [cats, setCats] = useState<Record<string, boolean>>(() => Object.fromEntries(meta.categories.map((c) => [c.id, !c.sensitive])));
-  const [hours, setHours] = useState(4);
+  const [durationIdx, setDurationIdx] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const now = useNow();
 
-  const load = async () => {
+  const refresh = async (id: string) => {
     const r = await api.get<{ shares: Share[] }>(`/api/profiles/${profileId}/shares`);
-    setShares(r.shares.filter((s) => !s.isCard));
-    setCurrent((c) => (c ? r.shares.find((s) => s.id === c.id) ?? null : null));
+    setCurrent(r.shares.find((s) => s.id === id) ?? null);
   };
-  useEffect(() => { load(); }, [profileId]);
   // Poll while a QR is on screen so "Opened by the clinic" appears without a refresh.
-  useEffect(() => { if (!current?.active) return; const t = setInterval(load, 4000); return () => clearInterval(t); }, [current?.id, current?.active]);
+  useEffect(() => { if (!current?.active) return; const t = setInterval(() => refresh(current.id), 4000); return () => clearInterval(t); }, [current?.id, current?.active]);
 
   async function create() {
     setBusy(true); setError(null);
     try {
       const s = await api.post<Share>(`/api/profiles/${profileId}/shares`, {
-        facility: facility === OTHER ? otherName : facility,
+        ...(clinicId === OTHER ? { facility: otherName } : { clinicId }),
         categories: Object.keys(cats).filter((k) => cats[k]),
-        hours
+        hours: meta.durations[durationIdx].hours
       });
-      setCurrent(s); load();
+      setCurrent(s);
+      window.scrollTo(0, 0); // the button is at the bottom; the QR must be fully in view
+      ctx.reloadMe();
     } catch (err: any) { setError(err.message); } finally { setBusy(false); }
   }
 
-  async function revoke(s: Share) {
+  async function stop(s: Share) {
     await api.post(`/api/shares/${s.id}/revoke`);
-    ctx.toast(`Share with ${s.facility} ended`);
-    load();
+    ctx.toast(`Stopped sharing with ${s.facility}`);
+    refresh(s.id);
   }
 
+  if (profile.access === 'view') return <ViewOnlyNote name={profile.givenName} />;
+
   if (current) {
-    const expired = new Date(current.expiresAt).getTime() <= now;
+    const expired = current.expiresAt !== null && new Date(current.expiresAt).getTime() <= now;
+    const live = current.active && !expired;
     return (
       <>
         <div className="card" style={{ textAlign: 'center' }}>
           <p className="eyebrow">Show this at the front desk</p>
           <h2 style={{ fontSize: 22 }}>{current.facility}</h2>
-          {current.active && !expired && current.qrPng
+          {live && current.qrPng
             ? <div className="qr"><img src={current.qrPng} alt="QR code for your shared record" /></div>
-            : <div className="notice" style={{ background: 'var(--bg)', color: 'var(--muted)' }}>{current.revokedAt ? 'You ended this share.' : 'This share has expired.'}</div>}
-          {current.active && !expired && <p className="countdown">{timeLeft(current.expiresAt, now)}</p>}
+            : <div className="notice-muted">{current.revokedAt ? 'You stopped this share.' : 'This share has ended.'}</div>}
+          {live && <p className="countdown">{timeLeft(current.expiresAt, now)}</p>}
           {current.firstOpenedAt
             ? <div className="notice">Opened by the clinic at {when(current.firstOpenedAt)}</div>
-            : current.active && <p className="muted small">Waiting for the clinic to scan…</p>}
+            : live && <p className="muted small">Waiting for the clinic to scan…</p>}
           <p className="muted small">Sharing: {current.categories.map((id) => meta.categories.find((c) => c.id === id)?.label).join(', ')}</p>
+          {live && current.clinicId && <p className="muted small">While you share, {current.facility} can message you, send forms and send updates for your record. You review updates before they're added.</p>}
         </div>
-        {current.active && current.link && (
+        {live && current.link && (
           <div className="stack">
             <button className="btn btn-ghost" onClick={() => { navigator.clipboard?.writeText(current.link!); ctx.toast('Link copied'); }}>Copy link instead</button>
             <a className="btn btn-ghost" href={`/api/shares/${current.id}/pdf`}>Download PDF summary</a>
-            <button className="btn btn-danger" onClick={() => revoke(current)}>End share now</button>
+            <button className="btn btn-danger" onClick={() => stop(current)}>Stop sharing now</button>
           </div>
         )}
         <button className="link-btn" onClick={() => setCurrent(null)}>‹ Back to sharing</button>
@@ -84,13 +86,16 @@ export function ShareScreen({ ctx }: { ctx: Ctx }) {
     <>
       <div className="card">
         <h2>Who are you sharing with?</h2>
-        <Field label="Facility">
-          <select value={facility} onChange={(e) => setFacility(e.target.value)}>
-            {meta.facilities.map((f) => <option key={f}>{f}</option>)}
+        <Field label="Clinic">
+          <select value={clinicId} onChange={(e) => setClinicId(e.target.value)}>
+            {meta.clinics.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
             <option value={OTHER}>Somewhere else…</option>
           </select>
         </Field>
-        {facility === OTHER && <Field label="Facility name"><input value={otherName} onChange={(e) => setOtherName(e.target.value)} placeholder="e.g. Ada Dental" /></Field>}
+        {clinicId === OTHER && <>
+          <Field label="Name of the place"><input value={otherName} onChange={(e) => setOtherName(e.target.value)} placeholder="e.g. Ada Dental" /></Field>
+          <p className="muted small">This place isn't on RisingStar yet, so they can view what you share by QR code, but can't message you or send forms.</p>
+        </>}
       </div>
 
       <div className="card">
@@ -107,31 +112,15 @@ export function ShareScreen({ ctx }: { ctx: Ctx }) {
 
       <div className="card">
         <h2>For how long</h2>
-        <div className="seg" role="group" aria-label="Share duration">
-          {DURATIONS.map((d) => <button key={d.h} type="button" aria-pressed={hours === d.h} onClick={() => setHours(d.h)}>{d.label}</button>)}
+        <div className="seg seg-4" role="group" aria-label="Share duration">
+          {meta.durations.map((d, i) => <button key={d.label} type="button" aria-pressed={durationIdx === i} onClick={() => setDurationIdx(i)}>{d.label}</button>)}
         </div>
+        <p className="muted small">The clinic sees updates to the shared categories for as long as you share. You can stop at any time from Activity.</p>
       </div>
 
       <ErrorBox error={error} />
       <button className="btn btn-primary btn-big" onClick={create} disabled={busy}>{busy ? 'Creating…' : 'Create QR code'}</button>
-
-      {shares.length > 0 && (
-        <div className="card">
-          <h2>Past shares</h2>
-          <div className="list">
-            {shares.map((s) => (
-              <div key={s.id} className="item">
-                <div className="row">
-                  <button className="link-btn" style={{ color: 'inherit', textAlign: 'left' }} onClick={() => setCurrent(s)}><strong>{s.facility}</strong></button>
-                  <span className={`pill ${s.active ? 'pill-good' : 'pill-muted'}`}>{s.active ? 'Active' : s.revokedAt ? 'Ended' : 'Expired'}</span>
-                </div>
-                <span className="muted small">{when(s.createdAt)}{s.firstOpenedAt ? ' · opened' : ''}</span>
-                {s.active && <button className="link-btn small" style={{ justifySelf: 'start' }} onClick={() => revoke(s)}>End share</button>}
-              </div>
-            ))}
-          </div>
-        </div>
-      )}
+      <a className="btn btn-ghost" href="#/activity">See who has access</a>
     </>
   );
 }

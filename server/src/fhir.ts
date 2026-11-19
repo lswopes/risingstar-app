@@ -83,11 +83,21 @@ export function summarize(r: Resource): { title: string; detail: string } {
       const id = r.subscriberId ? `Member ID ending ${String(r.subscriberId).slice(-4)}` : '';
       return { title: r.payor?.[0]?.display || text(r.type), detail: id };
     }
-    case 'DocumentReference':
-      return { title: r.description || text(r.type), detail: day(r.date) };
+    case 'DocumentReference': {
+      const body = noteText(r);
+      const snippet = body.length > 140 ? body.slice(0, 137) + '…' : body;
+      return { title: r.description || text(r.type), detail: [day(r.date), snippet].filter(Boolean).join(' · ') };
+    }
     default:
       return { title: r.resourceType, detail: '' };
   }
+}
+
+/** The plain-text body of a note (DocumentReference with an inline text attachment). */
+export function noteText(r: Resource): string {
+  const att = r.content?.[0]?.attachment;
+  if (!att?.data || !String(att.contentType || '').startsWith('text/')) return '';
+  try { return Buffer.from(att.data, 'base64').toString('utf8'); } catch { return ''; }
 }
 
 // ---------- Intake ----------
@@ -96,7 +106,9 @@ export type IntakeItem =
   | { kind: 'medication'; name: string; dose?: string; frequency?: string }
   | { kind: 'allergy'; substance: string; reaction?: string; severe?: boolean }
   | { kind: 'condition'; name: string; since?: string }
-  | { kind: 'insurance'; payer: string; memberId?: string };
+  | { kind: 'insurance'; payer: string; memberId?: string }
+  | { kind: 'lab'; name: string; value: string; unit?: string; date?: string }
+  | { kind: 'note'; title: string; text: string; date?: string };
 
 const clean = (s: unknown, max = 200) => String(s ?? '').trim().slice(0, max);
 
@@ -146,8 +158,37 @@ export function intakeToResource(item: IntakeItem): Resource {
         ...(item.memberId ? { subscriberId: clean(item.memberId, 40) } : {})
       };
     }
+    case 'lab': {
+      const name = clean(item.name);
+      const value = clean(item.value, 40);
+      if (!name || !value) throw new Error('Lab test name and result are required.');
+      const date = /^\d{4}-\d{2}-\d{2}$/.test(String(item.date)) ? String(item.date) : new Date().toISOString().slice(0, 10);
+      const num = Number(value);
+      return {
+        resourceType: 'Observation',
+        status: 'final',
+        category: [{ coding: [{ system: 'http://terminology.hl7.org/CodeSystem/observation-category', code: 'laboratory' }] }],
+        code: { text: name },
+        effectiveDateTime: date,
+        ...(Number.isFinite(num) && value !== '' ? { valueQuantity: { value: num, ...(clean(item.unit, 20) ? { unit: clean(item.unit, 20) } : {}) } } : { valueString: [value, clean(item.unit, 20)].filter(Boolean).join(' ') })
+      };
+    }
+    case 'note': {
+      const title = clean(item.title, 120);
+      const body = clean(item.text, 4000);
+      if (!title || !body) throw new Error('A visit summary needs a title and text.');
+      const date = /^\d{4}-\d{2}-\d{2}$/.test(String(item.date)) ? String(item.date) : new Date().toISOString().slice(0, 10);
+      return {
+        resourceType: 'DocumentReference',
+        status: 'current',
+        type: { coding: [{ system: 'http://loinc.org', code: '34133-9', display: 'Summary of episode note' }] },
+        description: title,
+        date: `${date}T12:00:00Z`,
+        content: [{ attachment: { contentType: 'text/plain', data: Buffer.from(body, 'utf8').toString('base64'), title } }]
+      };
+    }
     default:
-      throw new Error('Unknown intake item.');
+      throw new Error('Unknown item type.');
   }
 }
 

@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react';
 import { api, type HealthRecord } from '../api';
 import type { Ctx } from '../App';
-import { SourcePill } from '../ui';
+import { SourcePill, ViewOnlyNote } from '../ui';
+import { canEdit } from '../lib/format';
 
 export function RecordScreen({ ctx }: { ctx: Ctx }) {
   const [record, setRecord] = useState<HealthRecord | null>(null);
@@ -15,11 +16,12 @@ export function RecordScreen({ ctx }: { ctx: Ctx }) {
     load();
   }
 
+  const edit = canEdit(ctx.profile.access);
   if (!record) return <p className="muted">Loading…</p>;
   return (
     <>
-      <p className="muted">Everything RisingStar holds for this person. Green items came from a provider; yellow items were entered by you.</p>
-      <a className="btn btn-ghost" href="#/add">+ Add or import information</a>
+      <p className="muted">Everything RisingStar holds for {ctx.profile.givenName}. Green items came from a provider or clinic; yellow items were entered by hand.</p>
+      {edit ? <a className="btn btn-ghost" href="#/add">+ Add or import information</a> : <ViewOnlyNote name={ctx.profile.givenName} />}
       {record.categories.map((c) => (
         <div key={c.id} className="card">
           <button className="row link-btn" style={{ color: 'inherit', width: '100%' }} aria-expanded={open === c.id} onClick={() => setOpen(open === c.id ? null : c.id)}>
@@ -30,7 +32,7 @@ export function RecordScreen({ ctx }: { ctx: Ctx }) {
             <div className="list">
               {c.items.map((i) => (
                 <div key={i.id} className="item">
-                  <div className="row"><strong>{i.title}</strong><button className="link-btn small" onClick={() => remove(i.id, i.title)} aria-label={`Remove ${i.title}`}>Remove</button></div>
+                  <div className="row"><strong>{i.title}</strong>{edit && <button className="link-btn small" onClick={() => remove(i.id, i.title)} aria-label={`Remove ${i.title}`}>Remove</button>}</div>
                   {i.detail && <span className="muted small">{i.detail}</span>}
                   <SourcePill kind={i.sourceKind} name={i.sourceName} />
                 </div>

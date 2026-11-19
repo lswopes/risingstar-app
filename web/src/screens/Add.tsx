@@ -1,7 +1,7 @@
 import { useState, type FormEvent } from 'react';
 import { api } from '../api';
 import type { Ctx } from '../App';
-import { ErrorBox, Field, go } from '../ui';
+import { ErrorBox, Field, ViewOnlyNote, go } from '../ui';
 
 type Kind = 'medication' | 'allergy' | 'condition' | 'insurance';
 const KINDS: { id: Kind; label: string }[] = [
@@ -48,6 +48,7 @@ export function AddScreen({ ctx }: { ctx: Ctx }) {
     } catch (err: any) { setError(err instanceof SyntaxError ? 'That file is not valid JSON.' : err.message); } finally { setBusy(null); }
   }
 
+  if (ctx.profile.access === 'view') return <ViewOnlyNote name={ctx.profile.givenName} />;
   return (
     <>
       <ErrorBox error={error} />

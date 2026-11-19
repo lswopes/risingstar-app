@@ -7,8 +7,12 @@ export const Star = ({ size = 40 }: { size?: number }) => (
   </svg>
 );
 
+/** Hash routes like #/inbox/form/123 → { screen: 'inbox', params: ['form', '123'] }. */
 export function useHashRoute() {
-  const read = () => (location.hash.replace(/^#\/?/, '') || 'home').split('?')[0];
+  const read = () => {
+    const parts = (location.hash.replace(/^#\/?/, '').split('?')[0] || 'home').split('/').filter(Boolean).map(decodeURIComponent);
+    return { screen: parts[0] || 'home', params: parts.slice(1) };
+  };
   const [route, setRoute] = useState(read);
   useEffect(() => {
     const on = () => { setRoute(read()); window.scrollTo(0, 0); };
@@ -48,10 +52,20 @@ const ICONS: Record<string, string> = {
   home: 'M3 11l9-8 9 8v9a1 1 0 0 1-1 1h-5v-6h-6v6H4a1 1 0 0 1-1-1z',
   record: 'M6 3h9l4 4v13a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1zm3 8h6m-6 4h6m-6 4h4',
   share: 'M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h2v2h-2zM18 18h2v2h-2zM14 18h2v2h-2zM18 14h2v2h-2z',
-  activity: 'M3 12h4l3-8 4 16 3-8h4'
+  activity: 'M3 12h4l3-8 4 16 3-8h4',
+  inbox: 'M3 6h18v12a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1zm0 0l9 7 9-7'
 };
 export const Icon = ({ name }: { name: string }) => (
   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
     <path d={ICONS[name]} />
   </svg>
 );
+
+export function Badge({ n, label }: { n: number; label?: string }) {
+  if (!n) return null;
+  return <span className="badge" aria-label={label ? `${n} ${label}` : undefined}>{n > 99 ? '99+' : n}</span>;
+}
+
+export function ViewOnlyNote({ name }: { name: string }) {
+  return <div className="notice-muted">You have view-only access to {name}'s record. Ask them for full access to add information, share or sign forms.</div>;
+}

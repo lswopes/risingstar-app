@@ -3,7 +3,8 @@
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { buildApp } from './app.ts';
-import { seedDemo, DEMO_EMAIL, DEMO_PASSWORD } from './seed.ts';
+import { seedClinics, seedDemo, DEMO_DESK_EMAIL, DEMO_EMAIL, DEMO_PASSWORD } from './seed.ts';
+import { walletConfigFromEnv } from './wallet.ts';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const port = Number(process.env.PORT || 3000);
@@ -16,14 +17,20 @@ const { app, db } = await buildApp({
   baseUrl,
   webDist,
   secureCookies: baseUrl.startsWith('https://'),
-  logger: process.env.LOG !== 'quiet'
+  logger: process.env.LOG !== 'quiet',
+  wallet: walletConfigFromEnv()
 });
 
-if (process.env.SEED_DEMO !== 'false' && seedDemo(db)) {
-  console.log(`Demo account created: ${DEMO_EMAIL} / ${DEMO_PASSWORD}`);
+seedClinics(db); // clinics and their front desk sign-ins are always there
+if (process.env.SEED_DEMO !== 'false' && (await seedDemo(db))) {
+  console.log('Demo data created.');
 }
 
 await app.listen({ port, host: process.env.HOST || '0.0.0.0' });
 console.log(`\nRisingStar prototype running at ${baseUrl}`);
 console.log(`  Patient app:     ${baseUrl}/`);
 console.log(`  Front desk view: ${baseUrl}/desk\n`);
+if (process.env.SEED_DEMO !== 'false') {
+  console.log(`  Demo patient:    ${DEMO_EMAIL} / ${DEMO_PASSWORD}`);
+  console.log(`  Demo front desk: ${DEMO_DESK_EMAIL} / ${DEMO_PASSWORD}\n`);
+}
