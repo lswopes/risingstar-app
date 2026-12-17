@@ -132,19 +132,32 @@ export function patientThreads(db: DB, profileId: string) {
 
 // ---------- Updates a clinic sends to the patient ----------
 
+/** A copy of a resource without ids or references to another record. */
+function clean(r: Resource) {
+  const copy = structuredClone(r);
+  delete copy.id; delete copy.meta; delete copy.subject; delete copy.patient; delete copy.beneficiary;
+  return copy;
+}
+
 export function clinicSendItems(db: DB, clinic: Clinic, staffName: string, profileId: string, resources: Resource[]) {
   requireClinicAccess(db, clinic.id, profileId);
   const usable = resources.filter((r) => categorize(r));
   if (!usable.length) throw new AppError(400, 'Nothing to send. Add at least one item.');
   if (usable.length > 100) throw new AppError(400, 'Send up to 100 items at a time.');
   const insert = db.prepare("INSERT INTO inbound (id, profile_id, clinic_id, sender_name, json, status, created_at) VALUES (?, ?, ?, ?, ?, 'pending', ?)");
-  for (const r of usable) {
-    const copy = structuredClone(r);
-    delete copy.id; delete copy.meta; delete copy.subject; delete copy.patient; delete copy.beneficiary;
-    insert.run(newId(), profileId, clinic.id, `${staffName}, ${clinic.name}`, JSON.stringify(copy), nowIso());
+  // Provider notes go straight into the record (the patient can't read them to review them);
+  // they stay locked until this clinic releases them.
+  const notes = usable.filter((r) => categorize(r) === 'notes');
+  const forReview = usable.filter((r) => categorize(r) !== 'notes');
+  if (notes.length) {
+    addResources(db, profileId, notes.map(clean), { name: clinic.name, kind: 'imported', originClinicId: clinic.id });
+    logEvent(db, profileId, 'note', `${clinic.name} added ${notes.length} provider note${notes.length === 1 ? '' : 's'} to your record`);
   }
-  logEvent(db, profileId, 'inbound', `${clinic.name} sent ${usable.length} update${usable.length === 1 ? '' : 's'} for your record`);
-  return { sent: usable.length };
+  for (const r of forReview) {
+    insert.run(newId(), profileId, clinic.id, `${staffName}, ${clinic.name}`, JSON.stringify(clean(r)), nowIso());
+  }
+  if (forReview.length) logEvent(db, profileId, 'inbound', `${clinic.name} sent ${forReview.length} update${forReview.length === 1 ? '' : 's'} for your record`);
+  return { sent: usable.length, notes: notes.length, forReview: forReview.length };
 }
 
 export function listInbound(db: DB, profileId: string, opts: { clinicId?: string; status?: string } = {}) {

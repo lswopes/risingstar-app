@@ -120,10 +120,23 @@ export function rowsForCategories(db: DB, profileId: string, categories: string[
 
 export const shareRows = (db: DB, s: ShareRow) => rowsForCategories(db, s.profile_id, JSON.parse(s.categories));
 
-/** The encrypted bundle for a share, built from the record as it is right now. */
-export async function shareJwe(db: DB, s: ShareRow) {
+export const WITHHELD_NOTES_SYSTEM = 'https://risingstar.health/fhir/CodeSystem/withheld-provider-notes';
+
+/**
+ * The encrypted bundle for a share, built from the record as it is right now.
+ * Provider notes go only to signed-in clinic staff: the patient holds the link and its key,
+ * so anything sent to an anonymous reader is something the patient could read too. When notes
+ * are held back, the bundle says how many, so the reader can tell staff to sign in.
+ */
+export async function shareJwe(db: DB, s: ShareRow, opts: { includeNotes: boolean }) {
   const profile = db.prepare('SELECT id, given_name, family_name, birth_date FROM profiles WHERE id = ?').get(s.profile_id) as unknown as ProfileRow;
-  const bundle = buildShareBundle(profile, shareRows(db, s), { facility: s.facility, sharedAt: nowIso() });
+  const all = shareRows(db, s);
+  const rows = opts.includeNotes ? all : all.filter((r) => r.category !== 'notes');
+  const withheld = all.length - rows.length;
+  const bundle = buildShareBundle(profile, rows, { facility: s.facility, sharedAt: nowIso() }) as any;
+  if (withheld) {
+    bundle.meta = { ...(bundle.meta ?? {}), tag: [{ system: WITHHELD_NOTES_SYSTEM, code: String(withheld), display: `${withheld} provider note${withheld === 1 ? '' : 's'} sent only to signed-in RisingStar clinics` }] };
+  }
   return encrypt(JSON.stringify(bundle), s.key);
 }
 

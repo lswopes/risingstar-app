@@ -17,7 +17,7 @@ export function ShareScreen({ ctx }: { ctx: Ctx }) {
   const [current, setCurrent] = useState<Share | null>(null);
   const [clinicId, setClinicId] = useState(meta.clinics.find((c) => c.name === 'Prairie Valley Clinic')?.id ?? meta.clinics[0]?.id ?? OTHER);
   const [otherName, setOtherName] = useState('');
-  const [cats, setCats] = useState<Record<string, boolean>>(() => Object.fromEntries(meta.categories.map((c) => [c.id, !c.sensitive])));
+  const [cats, setCats] = useState<Record<string, boolean>>(() => Object.fromEntries(meta.categories.map((c) => [c.id, true])));
   const [durationIdx, setDurationIdx] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -103,7 +103,7 @@ export function ShareScreen({ ctx }: { ctx: Ctx }) {
         <div>
           {meta.categories.map((c) => (
             <div key={c.id} className="toggle-row">
-              <div><strong>{c.label}</strong>{c.sensitive && <><br /><span className="muted small">Off unless you turn it on</span></>}</div>
+              <div><strong>{c.label}</strong>{c.restricted && <><br /><span className="muted small">Doctors' notes from your providers. Clinics signed in to RisingStar can read them; turn off to leave them out (for example, at a dentist).</span></>}</div>
               <Toggle label={`Share ${c.label}`} checked={!!cats[c.id]} onChange={(v) => setCats({ ...cats, [c.id]: v })} />
             </div>
           ))}

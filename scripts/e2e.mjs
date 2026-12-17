@@ -150,7 +150,7 @@ try {
   await pv.getByLabel('How often').fill('Once daily (dose increased)');
   await pv.getByRole('button', { name: '+ Add to list' }).click();
   await pv.getByRole('button', { name: /Send 1 to Dana/ }).click();
-  await pv.getByText(/Sent 1 item/).waitFor();
+  await pv.getByText(/1 item sent for Dana to review/).waitFor();
   await snap(pv, 'desk-send', true);
   step('Prairie Valley replies, sends a consent form and a medication update');
 
@@ -159,6 +159,50 @@ try {
   await dana.getByRole('link', { name: /Consent to treatment/ }).waitFor();
   await dana.locator('.item', { hasText: 'Lisinopril 20 mg' }).getByRole('button', { name: 'Add to record' }).waitFor();
   step('the new form and update arrive in Dana\'s inbox');
+
+  // ---------- Provider notes ----------
+  await pv.getByRole('tab', { name: /^Record/ }).click();
+  const everything = pv.getByRole('button', { name: 'Everything' });
+  if (await everything.count()) await everything.click();
+  const edNote = pv.locator('.desk-item', { hasText: 'Emergency department note' });
+  await edNote.getByText('Read note').click();
+  await edNote.getByText(/Glucose 64/).waitFor();
+  await snap(pv, 'desk-reads-note', true);
+  step('Prairie Valley can read the provider note County Hospital wrote');
+
+  await go(dana, 'record');
+  await dana.getByRole('button', { name: /Provider notes/ }).click();
+  const raw = await dana.locator('main').innerText();
+  if (/Glucose|PHQ-9|Behavioral/.test(raw)) fail('patient can see note content before release');
+  await dana.getByRole('button', { name: /Ask County Hospital Emergency Room to release it/ }).click();
+  await dana.getByRole('status').getByText(/Request sent to County Hospital/).waitFor();
+  await snap(dana, 'notes-locked', true);
+  step('Dana sees her provider notes are locked (no content) and asks County Hospital to release one');
+
+  const county = await deskPage('desk@countyer.example');
+  await county.getByRole('tab', { name: /Note requests/ }).click();
+  await county.getByRole('heading', { name: 'Patients asking to read your notes' }).waitFor();
+  const cards = county.locator('.card', { hasText: 'Waiting for you' });
+  if ((await cards.count()) !== 2) fail(`expected 2 waiting requests, saw ${await cards.count()}`);
+  const ed = cards.filter({ hasText: 'Emergency department note' });
+  await ed.getByRole('button', { name: 'Show note' }).click();
+  await ed.getByText(/Glucose 64/).waitFor();
+  await snap(county, 'desk-note-requests', true);
+  await ed.getByRole('button', { name: 'Release to patient' }).click();
+  const bh = county.locator('.card', { hasText: 'Behavioral health progress note' }).filter({ hasText: 'Waiting for you' });
+  await bh.getByRole('button', { name: 'Decline…' }).click();
+  await bh.getByLabel('Reason the patient will see').fill('Please book a visit so your counselor can go over this note with you.');
+  await bh.getByRole('button', { name: 'Decline request' }).click();
+  await county.getByText('No requests waiting.').waitFor();
+  step('County Hospital\'s front desk reviews both requests: releases one, declines one with a reason');
+
+  await dana.reload();
+  await dana.getByRole('button', { name: /Provider notes/ }).click();
+  await dana.getByText(/Please book a visit so your counselor/).waitFor();
+  await dana.getByRole('link', { name: 'Read note' }).first().click();
+  await dana.getByText(/Glucose 64 on arrival/).waitFor();
+  await snap(dana, 'note-released', true);
+  step('Dana sees the decline reason, and reads the released note');
 
   // ---------- Patient: who has access, stop sharing ----------
   await go(dana, 'activity');

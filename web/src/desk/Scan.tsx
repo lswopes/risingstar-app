@@ -3,8 +3,9 @@ import jsQR from 'jsqr';
 import { fetchShared } from '../lib/shl';
 import { ErrorBox, Field } from '../ui';
 import { RecordReview, patientName, splitBundle, type Entry } from './RecordReview';
+import { withheldNotes } from '../lib/fhir';
 
-interface Loaded { label?: string; patientEntry?: Entry; entries: Entry[]; at: string; key: number }
+interface Loaded { label?: string; patientEntry?: Entry; entries: Entry[]; at: string; key: number; withheld: number }
 
 function decodeImage(img: CanvasImageSource, w: number, h: number): string | null {
   // Try a few sizes: phone photos are large (shrink them), screenshots can be small (enlarge them).
@@ -52,7 +53,7 @@ export function Scan({ staffLabel, initialLink, onOpened }: { staffLabel: string
     setBusy(true); setError(null);
     try {
       const { label, bundles } = await fetchShared(link, receiver);
-      setLoaded({ label, ...splitBundle(bundles), at: new Date().toISOString(), key: Date.now() });
+      setLoaded({ label, ...splitBundle(bundles), at: new Date().toISOString(), key: Date.now(), withheld: bundles.reduce((n, b) => n + withheldNotes(b), 0) });
       onOpened?.();
     } catch (e: any) { setError(e.message); } finally { setBusy(false); }
   }
@@ -127,6 +128,9 @@ export function Scan({ staffLabel, initialLink, onOpened }: { staffLabel: string
               <p className="muted">
                 {loaded.patientEntry?.resource?.birthDate ? `Born ${loaded.patientEntry.resource.birthDate} · ` : ''}{loaded.entries.length} items received {new Date(loaded.at).toLocaleTimeString()}
               </p>
+              {loaded.withheld > 0 && (
+                <div className="notice-muted">{loaded.withheld} provider note{loaded.withheld === 1 ? ' was' : 's were'} shared too, but notes are only sent to clinic staff signed in to RisingStar. {staffLabel ? '' : 'Choose Clinic sign-in above, then scan again to read them.'}</div>
+              )}
               <p className="small">Review each item before it goes into your chart. <span className="pill pill-good">Imported</span> items came from a provider or clinic; <span className="pill pill-warn">Patient-provided</span> items should be confirmed with the patient.</p>
             </div>
             <RecordReview key={loaded.key} patientEntry={loaded.patientEntry} entries={loaded.entries} receiver={receiver}

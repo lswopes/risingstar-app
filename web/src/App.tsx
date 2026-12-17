@@ -13,6 +13,7 @@ import { CardScreen } from './screens/Card';
 import { InboxScreen } from './screens/Inbox';
 import { ThreadScreen } from './screens/Thread';
 import { FormScreen } from './screens/Form';
+import { NoteScreen } from './screens/Note';
 
 export interface Ctx {
   me: Me; meta: Meta; profileId: string; profile: Profile; setProfileId: (id: string) => void;
@@ -61,7 +62,7 @@ export function App() {
   const signOut = async () => { await api.post('/api/auth/logout'); setMe(null); };
   const screens: Record<string, () => ReactElement> = {
     home: () => <HomeScreen ctx={ctx} />,
-    record: () => <RecordScreen ctx={ctx} />,
+    record: () => params[0] === 'note' && params[1] ? <NoteScreen ctx={ctx} noteId={params[1]} /> : <RecordScreen ctx={ctx} />,
     add: () => <AddScreen ctx={ctx} />,
     share: () => <ShareScreen ctx={ctx} />,
     activity: () => <ActivityScreen ctx={ctx} />,

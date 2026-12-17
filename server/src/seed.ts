@@ -15,6 +15,7 @@ import * as store from './store.ts';
 import * as shares from './shares.ts';
 import * as forms from './forms.ts';
 import * as clinic from './clinic.ts';
+import * as notes from './notes.ts';
 
 export const DEMO_EMAIL = 'dana@example.com';
 export const DEMO_PASSWORD = 'risingstar-demo';
@@ -25,7 +26,8 @@ const daysAgo = (d: number, h = 0) => new Date(Date.now() - d * 864e5 - h * 3600
 function importSource(db: DB, profileId: string, sourceId: string) {
   const src = getDemoSource(sourceId)!;
   const name = `${src.name} (${src.ehr})`;
-  const n = store.addResources(db, profileId, src.resources, { name, kind: 'imported' });
+  const originClinicId = src.clinic ? clinicByName(db, src.clinic).id : undefined;
+  const n = store.addResources(db, profileId, src.resources, { name, kind: 'imported', originClinicId });
   store.logEvent(db, profileId, 'import', `${n} records imported from ${name}`);
 }
 
@@ -93,7 +95,7 @@ export async function seedDemo(db: DB) {
   const pv = clinicByName(db, 'Prairie Valley Clinic');
   db.prepare('UPDATE resources SET created_at = ? WHERE profile_id = ?').run(daysAgo(3), dana);
   const share = await shares.createShare(db, baseUrl, store.getProfile(db, dana)!, danaUser, {
-    clinicId: pv.id, categories: ['medications', 'allergies', 'conditions', 'labs', 'vitals', 'immunizations', 'procedures', 'insurance'], hours: 24 * 7
+    clinicId: pv.id, categories: ['medications', 'allergies', 'conditions', 'labs', 'vitals', 'immunizations', 'procedures', 'insurance', 'summaries', 'notes'], hours: 24 * 7
   });
   db.prepare('UPDATE shares SET created_at = ?, exp = ?, first_opened_at = ? WHERE id = ?')
     .run(daysAgo(2), Math.floor((Date.now() - 2 * 864e5) / 1000) + 7 * 86400, daysAgo(2, -1), share.id);
@@ -121,8 +123,17 @@ export async function seedDemo(db: DB) {
 
   // Ruth shares with Regional Medical Center until she stops (Dana set it up as her caregiver).
   await shares.createShare(db, baseUrl, store.getProfile(db, ruth)!, danaUser, {
-    clinicId: clinicByName(db, 'Regional Medical Center').id, categories: ['medications', 'allergies', 'conditions', 'insurance'], hours: null
+    clinicId: clinicByName(db, 'Regional Medical Center').id, categories: ['medications', 'allergies', 'conditions', 'insurance', 'notes'], hours: null
   });
+
+  // Provider notes: Dana has asked County Hospital ER to release her ED note (waiting at their
+  // front desk); Prairie Valley already released Eli's well-child note to Dana.
+  const noteOf = (pid: string, like: string) => (db.prepare("SELECT id FROM resources WHERE profile_id = ? AND category = 'notes' AND json LIKE ?").get(pid, `%${like}%`) as { id: string }).id;
+  notes.requestNote(db, danaUser, dana, noteOf(dana, 'Emergency department note'));
+  const eliReq = notes.requestNote(db, danaUser, eli, noteOf(eli, 'Well-child visit'));
+  db.prepare('UPDATE note_requests SET created_at = ? WHERE id = ?').run(daysAgo(4), eliReq.id);
+  notes.respondToNoteRequest(db, pv, 'Maria Lopez', eliReq.id, true);
+  db.prepare('UPDATE note_requests SET responded_at = ? WHERE id = ?').run(daysAgo(3), eliReq.id);
   return true;
 }
 

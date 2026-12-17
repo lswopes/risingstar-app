@@ -275,19 +275,32 @@ export function resourcesFromBundle(body: any): Resource[] {
   throw new AppError(400, 'Expected a FHIR Bundle.');
 }
 
-export function getRecord(db: DB, profileId: string) {
-  const rows = db.prepare('SELECT id, category, json, source_name, source_kind, created_at FROM resources WHERE profile_id = ? ORDER BY created_at').all(profileId) as unknown as (ResourceRow & { created_at: string })[];
+/**
+ * The record as the patient sees it. Provider notes are listed without their content: only
+ * that a note exists, when, where it came from, and (via noteInfo) whether it was released.
+ */
+export function getRecord(db: DB, profileId: string, noteInfo: (row: { id: string; origin_clinic_id: string | null }) => object = () => ({})) {
+  const rows = db.prepare('SELECT id, category, json, source_name, source_kind, origin_clinic_id, created_at FROM resources WHERE profile_id = ? ORDER BY created_at').all(profileId) as unknown as (ResourceRow & { created_at: string; origin_clinic_id: string | null })[];
   const categories = CATEGORIES.map((c) => ({
     ...c,
     items: rows
       .filter((r) => r.category === c.id)
-      .map((r) => ({ id: r.id, ...summarize(JSON.parse(r.json)), sourceName: r.source_name, sourceKind: r.source_kind, addedAt: r.created_at }))
+      .map((r) => {
+        const base = { id: r.id, sourceName: r.source_name, sourceKind: r.source_kind, addedAt: r.created_at };
+        if (c.restricted) {
+          const res = JSON.parse(r.json);
+          return { ...base, title: 'Provider note', detail: res.date ? String(res.date).slice(0, 10) : '', ...noteInfo(r) };
+        }
+        return { ...base, ...summarize(JSON.parse(r.json)) };
+      })
   }));
   const sources = [...new Set(rows.filter((r) => r.source_kind === 'imported').map((r) => r.source_name))];
   return { categories, sources };
 }
 
 export function deleteResource(db: DB, profileId: string, resourceId: string) {
+  const row = db.prepare('SELECT category FROM resources WHERE id = ? AND profile_id = ?').get(resourceId, profileId) as { category: string } | undefined;
+  if (row?.category === 'notes') throw new AppError(400, "Provider notes can't be removed. You can choose not to include them when you share.");
   const res = db.prepare('DELETE FROM resources WHERE id = ? AND profile_id = ?').run(resourceId, profileId);
   if (!res.changes) throw new AppError(404, 'Item not found.');
 }

@@ -57,7 +57,7 @@ async function readShare(link: string, recipient = 'Test reader', headers: H | n
   const shl = decodeShl(link);
   const m = await call(headers, 'POST', new URL(shl.url).pathname, { recipient });
   if (m.status !== 200) return { status: m.status, shl };
-  const f = await app.inject({ method: 'GET', url: new URL(m.json.files[0].location).pathname });
+  const f = await app.inject({ method: 'GET', url: new URL(m.json.files[0].location).pathname, headers: headers ?? {} });
   return { status: 200, shl, bundle: JSON.parse(await decrypt(f.body, shl.key)) };
 }
 const titles = (bundle: any) => JSON.stringify(bundle);
@@ -220,7 +220,9 @@ test('front desk sees only its sharing patients, with new information flagged', 
   const fresh = detail.bundle.entry.filter((e: any) => detail.newEntries.includes(e.fullUrl));
   assert.equal(fresh.length, 1);
   assert.match(JSON.stringify(fresh[0]), /Vitamin D3/);
-  assert.ok(!titles(detail.bundle).includes('DocumentReference'), 'visit notes were not shared');
+  // Provider notes from another clinic (County Hospital) arrive readable for this clinic.
+  const note = detail.bundle.entry.find((e: any) => e.resource.description === 'Emergency department note');
+  assert.match(Buffer.from(note.resource.content[0].attachment.data, 'base64').toString(), /Glucose 64/);
 
   assert.equal((await call(desk, 'POST', `/api/desk/patients/${list[0].profileId}/pulled`)).status, 200);
   assert.equal((await call(desk, 'GET', '/api/desk/patients')).json.patients[0].newItems, 0);
@@ -297,7 +299,7 @@ test('updates from a clinic wait for the patient to review them', async () => {
   // The clinic's own update doesn't come back to it as "new".
   await call(desk, 'POST', `/api/desk/patients/${danaId}/pulled`);
   assert.equal((await call(desk, 'GET', '/api/desk/patients')).json.patients[0].newItems, 0);
-  const note = items.find((i: any) => i.category === 'Visit notes');
+  const note = items.find((i: any) => i.category === 'Visit summaries');
   assert.equal((await call(dana, 'POST', `/api/inbound/${note.id}/decline`)).status, 200);
 });
 
@@ -397,4 +399,116 @@ test('share PDF and deleting items follow access rules', async () => {
   const item = rec.categories.find((c: any) => c.items.length).items[0];
   assert.equal((await call(dana, 'DELETE', `/api/profiles/${ruth.id}/resources/${item.id}`)).status, 200);
   assert.equal((await call(dana, 'DELETE', `/api/profiles/${ruth.id}/resources/${item.id}`)).status, 404);
+});
+
+
+// ---------- Provider notes ----------
+
+const notesOf = async (h: H, pid: string) =>
+  (await call(h, 'GET', `/api/profiles/${pid}/record`)).json.categories.find((c: any) => c.id === 'notes').items as any[];
+
+test('patients see that provider notes exist, but not what they say', async () => {
+  const dana = await signIn();
+  const ruth = await byName(dana, 'Ruth');
+  const raw = JSON.stringify((await call(dana, 'GET', `/api/profiles/${ruth.id}/record`)).json);
+  assert.ok(!raw.includes('pill organizer') && !raw.includes('Cardiology'), 'no note content or title in the record');
+  const [n] = await notesOf(dana, ruth.id);
+  assert.equal(n.title, 'Provider note');
+  assert.equal(n.noteStatus, 'locked');
+  assert.equal(n.noteClinic, 'Regional Medical Center');
+  assert.equal((await call(dana, 'GET', `/api/profiles/${ruth.id}/notes/${n.id}`)).status, 403);
+  assert.equal((await call(dana, 'DELETE', `/api/profiles/${ruth.id}/resources/${n.id}`)).status, 400, 'notes cannot be deleted');
+  assert.equal((await call(dana, 'POST', `/api/profiles/${ruth.id}/intake`, { items: [{ kind: 'providerNote', noteType: 'progress', text: 'x' }] })).status, 400);
+  // The share PDF the patient downloads counts notes but doesn't print them.
+  const s = (await call(dana, 'GET', `/api/profiles/${ruth.id}/shares`)).json.shares[0];
+  const pdf = (await call(dana, 'GET', `/api/shares/${s.id}/pdf`)).res.rawPayload.toString('latin1');
+  assert.ok(!pdf.includes('organizer'));
+});
+
+test('asking to read a note goes to the clinic it came from, which releases it', async () => {
+  const dana = await signIn();
+  const ruth = await byName(dana, 'Ruth');
+  const [n] = await notesOf(dana, ruth.id);
+  // View-only caregivers can't ask.
+  const pat = await register('Pat Lee', 'patlee@example.com');
+  await call(pat, 'POST', '/api/connections/request', { email: 'ruth@example.com', relationship: 'parent' });
+  const ruthH = await signIn('ruth@example.com');
+  const req = (await call(ruthH, 'GET', '/api/connections')).json.requestsToApprove.find((r: any) => r.fromName === 'Pat Lee');
+  await call(ruthH, 'POST', `/api/connections/${req.id}/approve`, { level: 'view' });
+  assert.equal((await call(pat, 'POST', `/api/profiles/${ruth.id}/notes/${n.id}/request`)).status, 403);
+
+  assert.equal((await call(dana, 'POST', `/api/profiles/${ruth.id}/notes/${n.id}/request`)).status, 200);
+  assert.equal((await call(dana, 'POST', `/api/profiles/${ruth.id}/notes/${n.id}/request`)).status, 409);
+  assert.equal((await notesOf(dana, ruth.id))[0].noteStatus, 'requested');
+
+  // Only Regional Medical Center's desk gets it, and sees the note to decide.
+  const other = await deskSignIn('desk@lakeside.example');
+  assert.equal((await call(other, 'GET', '/api/desk/note-requests')).json.requests.length, 0);
+  const regional = await deskSignIn('desk@regional.example');
+  assert.equal((await call(regional, 'GET', '/api/desk/me')).json.pendingNoteRequests, 1);
+  const q = (await call(regional, 'GET', '/api/desk/note-requests')).json.requests[0];
+  assert.equal(q.patient.name, 'Ruth Whitfield');
+  assert.equal(q.requestedBy, 'Dana Whitfield');
+  assert.equal(q.requestedByRole, 'Caregiver with full access');
+  assert.match(q.note.text, /pill organizer/);
+  assert.equal((await call(other, 'POST', `/api/desk/note-requests/${q.id}/release`)).status, 404);
+  assert.equal((await call(regional, 'POST', `/api/desk/note-requests/${q.id}/decline`, { reason: '' })).status, 400, 'a decline needs a reason');
+  assert.equal((await call(regional, 'POST', `/api/desk/note-requests/${q.id}/release`)).status, 200);
+  assert.equal((await call(regional, 'POST', `/api/desk/note-requests/${q.id}/release`)).status, 409);
+
+  const read = (await call(dana, 'GET', `/api/profiles/${ruth.id}/notes/${n.id}`)).json;
+  assert.match(read.text, /pill organizer/);
+  assert.match(read.releasedBy, /Regional Medical Center/);
+  assert.equal((await call(pat, 'GET', `/api/profiles/${ruth.id}/notes/${n.id}`)).status, 200, 'released notes are readable by anyone with access to the record');
+});
+
+test('a declined request shows the reason and can be asked again', async () => {
+  const dana = await signIn();
+  const danaId = (await byName(dana, 'Dana')).id;
+  const county = await deskSignIn('desk@countyer.example');
+  const q = (await call(county, 'GET', '/api/desk/note-requests')).json.requests.find((r: any) => r.status === 'pending');
+  assert.equal(q.note.title, 'Emergency department note', 'seeded request is waiting');
+  assert.equal((await call(county, 'POST', `/api/desk/note-requests/${q.id}/decline`, { reason: 'Please call us so the doctor can go over it with you.' })).status, 200);
+  const n = (await notesOf(dana, danaId)).find((x: any) => x.noteStatus === 'declined');
+  assert.match(n.declineReason, /go over it/);
+  assert.equal((await call(dana, 'POST', `/api/profiles/${danaId}/notes/${n.id}/request`)).status, 200);
+});
+
+test('notes from a provider not on RisingStar cannot be requested here', async () => {
+  const dana = await signIn();
+  const eli = await byName(dana, 'Eli');
+  const bundle = { resourceType: 'Bundle', type: 'collection', entry: [{ resource: { resourceType: 'DocumentReference', status: 'current', type: { text: 'Dental exam note' }, date: '2026-01-01', content: [{ attachment: { contentType: 'text/plain', data: Buffer.from('Two cavities.').toString('base64') } }] } }] };
+  await call(dana, 'POST', `/api/profiles/${eli.id}/import`, { sourceName: 'Smile Dental export', bundle });
+  const n = (await notesOf(dana, eli.id)).find((x: any) => x.sourceName === 'Smile Dental export');
+  assert.equal(n.noteStatus, 'unavailable');
+  assert.match((await call(dana, 'POST', `/api/profiles/${eli.id}/notes/${n.id}/request`)).json.error, /isn't on RisingStar/);
+  // Eli's well-child note was released by Prairie Valley in the demo data.
+  const wc = (await notesOf(dana, eli.id)).find((x: any) => x.noteStatus === 'released');
+  assert.match((await call(dana, 'GET', `/api/profiles/${eli.id}/notes/${wc.id}`)).json.text, /Growing well/);
+});
+
+test('notes in a QR share go only to signed-in clinics; the patient can leave them out', async () => {
+  const dana = await signIn();
+  const danaId = (await byName(dana, 'Dana')).id;
+  const withNotes = (await call(dana, 'POST', `/api/profiles/${danaId}/shares`, { facility: 'Walk-in clinic', categories: ['allergies', 'notes'], hours: 24 })).json;
+  const anon = await readShare(withNotes.link);
+  assert.ok(!anon.bundle.entry.some((e: any) => e.resource.resourceType === 'DocumentReference'), 'anonymous readers (including the patient) get no notes');
+  assert.equal(anon.bundle.meta.tag[0].code, '2');
+  const desk = await deskSignIn('desk@lakeside.example');
+  const signed = await readShare(withNotes.link, 'Lakeside', desk);
+  assert.equal(signed.bundle.entry.filter((e: any) => e.resource.resourceType === 'DocumentReference').length, 2);
+  const without = (await call(dana, 'POST', `/api/profiles/${danaId}/shares`, { facility: 'Dentist', categories: ['allergies'], hours: 24 })).json;
+  assert.ok(!(await readShare(without.link, 'Dentist', desk)).bundle.entry.some((e: any) => e.resource.resourceType === 'DocumentReference'));
+});
+
+test('a clinic can add a provider note; it goes straight into the record, locked, routed back to that clinic', async () => {
+  const dana = await signIn();
+  const danaId = (await byName(dana, 'Dana')).id;
+  const pv = await deskSignIn();
+  const sent = await call(pv, 'POST', `/api/desk/patients/${danaId}/send`, { items: [{ kind: 'providerNote', noteType: 'progress', title: 'Diabetes follow-up', text: 'Discussed insulin if A1c rises again.', author: 'Dr. Brooks' }] });
+  assert.deepEqual([sent.json.notes, sent.json.forReview], [1, 0]);
+  const n = (await notesOf(dana, danaId)).find((x: any) => x.noteClinic === 'Prairie Valley Clinic');
+  assert.equal(n.noteStatus, 'locked');
+  assert.equal(n.sourceName, 'Prairie Valley Clinic');
+  assert.ok(!(await call(dana, 'GET', `/api/profiles/${danaId}/inbound`)).json.items.some((i: any) => /insulin/.test(i.detail)), 'notes are not put up for patient review');
 });

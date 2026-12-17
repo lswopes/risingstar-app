@@ -29,13 +29,19 @@ export interface Profile {
   access: Access; ownerName: string | null; badges: Badges;
 }
 export interface Me { user: { id: string; name: string; email: string; identityVerified: boolean }; profiles: Profile[]; pendingConnections: number }
-export interface Category { id: string; label: string; sensitive?: boolean }
+export interface Category { id: string; label: string; restricted?: boolean }
 export interface Clinic { id: string; name: string }
 export interface Meta {
   categories: Category[]; clinics: Clinic[]; durations: { hours: number | null; label: string }[];
   sources: { id: string; name: string; ehr: string; description: string }[]; walletEnabled: boolean;
 }
-export interface RecordItem { id: string; title: string; detail: string; sourceName: string; sourceKind: 'imported' | 'patient'; addedAt: string }
+export type NoteStatus = 'locked' | 'requested' | 'released' | 'declined' | 'unavailable';
+export interface RecordItem {
+  id: string; title: string; detail: string; sourceName: string; sourceKind: 'imported' | 'patient'; addedAt: string;
+  // Provider notes only
+  noteStatus?: NoteStatus; noteClinic?: string | null; requestedAt?: string | null; respondedAt?: string | null; declineReason?: string | null;
+}
+export interface NoteText { id: string; title: string; type: string; date: string; author: string | null; source: string; text: string; releasedAt: string; releasedBy: string }
 export interface HealthRecord { categories: (Category & { items: RecordItem[] })[]; sources: string[] }
 export interface Share {
   id: string; facility: string; clinicId: string | null; categories: string[]; isCard: boolean; createdAt: string; expiresAt: string | null;

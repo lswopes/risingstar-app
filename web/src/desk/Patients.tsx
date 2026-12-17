@@ -8,11 +8,11 @@ export interface DeskPatient {
   profileId: string; name: string; givenName: string; familyName: string; birthDate: string | null; categories: string[];
   expiresAt: string | null; sharingSince: string; lastPulledAt: string | null; newItems: number; unreadMessages: number; formsWaiting: number;
 }
-export interface DeskMe { user: { name: string; email: string }; clinic: { id: string; name: string }; templates: { id: string; title: string; summary: string }[] }
+export interface DeskMe { user: { name: string; email: string }; clinic: { id: string; name: string }; pendingNoteRequests: number; templates: { id: string; title: string; summary: string }[] }
 
 const CATEGORY_LABEL: Record<string, string> = {
   medications: 'Medications', allergies: 'Allergies', conditions: 'Conditions', labs: 'Lab results', vitals: 'Vital signs',
-  immunizations: 'Immunizations', procedures: 'Procedures', insurance: 'Insurance', notes: 'Visit notes'
+  immunizations: 'Immunizations', procedures: 'Procedures', insurance: 'Insurance', summaries: 'Visit summaries', notes: 'Provider notes'
 };
 
 export function PatientList({ patients, onOpen }: { patients: DeskPatient[] | null; onOpen: (id: string) => void }) {
@@ -194,11 +194,11 @@ function DeskForms({ me, profileId, forms, onSent }: { me: DeskMe; profileId: st
   );
 }
 
-type Kind = 'lab' | 'medication' | 'allergy' | 'condition' | 'note';
-const KINDS: [Kind, string][] = [['note', 'Visit summary'], ['lab', 'Lab result'], ['medication', 'Medication'], ['allergy', 'Allergy'], ['condition', 'Condition']];
+type Kind = 'lab' | 'medication' | 'allergy' | 'condition' | 'note' | 'providerNote';
+const KINDS: [Kind, string][] = [['providerNote', 'Provider note'], ['note', 'Visit summary'], ['lab', 'Lab result'], ['medication', 'Medication'], ['allergy', 'Allergy'], ['condition', 'Condition']];
 
 function DeskSend({ profileId, name, sent, onSent }: { profileId: string; name: string; sent: InboundItem[]; onSent: () => void }) {
-  const [kind, setKind] = useState<Kind>('note');
+  const [kind, setKind] = useState<Kind>('providerNote');
   const [f, setF] = useState<Record<string, string>>({});
   const [items, setItems] = useState<any[]>([]);
   const [error, setError] = useState<string | null>(null);
@@ -208,6 +208,7 @@ function DeskSend({ profileId, name, sent, onSent }: { profileId: string; name: 
   function addItem(e: FormEvent) {
     e.preventDefault();
     const item =
+      kind === 'providerNote' ? { kind, noteType: f.noteType || 'progress', title: f.title, text: f.text, author: f.author, date: f.date } :
       kind === 'note' ? { kind, title: f.title, text: f.text, date: f.date } :
       kind === 'lab' ? { kind, name: f.name, value: f.value, unit: f.unit, date: f.date } :
       kind === 'medication' ? { kind, name: f.name, dose: f.dose, frequency: f.frequency } :
@@ -215,13 +216,17 @@ function DeskSend({ profileId, name, sent, onSent }: { profileId: string; name: 
       { kind, name: f.name, since: f.since };
     setItems([...items, item]); setF({});
   }
-  const describe = (i: any) => i.title ?? i.name ?? i.substance;
+  const describe = (i: any) => i.title || i.name || i.substance || 'Provider note';
 
   async function send() {
     setError(null); setNotice(null);
     try {
       const r = await api.post<{ sent: number }>(`/api/desk/patients/${profileId}/send`, { items });
-      setItems([]); setNotice(`Sent ${r.sent} item${r.sent === 1 ? '' : 's'}. ${name} reviews them before they're added.`); onSent();
+      const res = r as { sent: number; notes?: number; forReview?: number };
+      setItems([]);
+      setNotice([res.notes ? `${res.notes} provider note${res.notes === 1 ? '' : 's'} added to ${name}'s record (locked until released).` : '',
+        res.forReview ? `${res.forReview} item${res.forReview === 1 ? '' : 's'} sent for ${name} to review.` : ''].filter(Boolean).join(' '));
+      onSent();
     } catch (err: any) { setError(err.message); }
   }
   async function upload(file: File) {
@@ -237,10 +242,26 @@ function DeskSend({ profileId, name, sent, onSent }: { profileId: string; name: 
       <form className="card" onSubmit={addItem}>
         <h2>Send updates from your chart</h2>
         <p className="muted small">Send {name} new information from today's visit. It goes to their Inbox, and they choose whether to add it to their RisingStar record.</p>
-        <div className="seg" style={{ gridTemplateColumns: 'repeat(5, 1fr)' }} role="group" aria-label="Type of item">
+        <div className="seg" style={{ gridTemplateColumns: 'repeat(6, 1fr)' }} role="group" aria-label="Type of item">
           {KINDS.map(([id, label]) => <button type="button" key={id} aria-pressed={kind === id} onClick={() => { setKind(id); setF({}); }}>{label}</button>)}
         </div>
+        {kind === 'providerNote' && <>
+          <p className="notice-muted">A provider note goes straight into {name}'s record and travels to the clinics {name} shares with. {name} can see that it exists, but can only read it after your front desk releases it.</p>
+          <div className="row" style={{ alignItems: 'start' }}>
+            <Field label="Note type">
+              <select value={f.noteType ?? 'progress'} onChange={set('noteType')}>
+                <option value="progress">Progress note</option><option value="consult">Consult note</option><option value="hp">History and physical</option>
+                <option value="procedure">Procedure note</option><option value="discharge">Discharge summary</option>
+              </select>
+            </Field>
+            <Field label="Date"><input type="date" value={f.date ?? ''} onChange={set('date')} /></Field>
+          </div>
+          <Field label="Title"><input value={f.title ?? ''} onChange={set('title')} placeholder="Diabetes follow-up" /></Field>
+          <Field label="Author"><input value={f.author ?? ''} onChange={set('author')} placeholder="Dr. A. Brooks" /></Field>
+          <Field label="Note"><textarea className="input" style={{ minHeight: 140 }} value={f.text ?? ''} onChange={set('text')} required /></Field>
+        </>}
         {kind === 'note' && <>
+          <p className="muted small">A visit summary is written for the patient: they read it and choose whether to add it to their record.</p>
           <Field label="Title"><input value={f.title ?? ''} onChange={set('title')} required placeholder="Visit summary: annual physical" /></Field>
           <Field label="Summary"><textarea className="input" value={f.text ?? ''} onChange={set('text')} required placeholder="What was done, what changed, next steps" /></Field>
           <Field label="Visit date"><input type="date" value={f.date ?? ''} onChange={set('date')} /></Field>

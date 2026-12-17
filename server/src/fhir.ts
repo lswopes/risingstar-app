@@ -7,7 +7,8 @@ export type Resource = { resourceType: string; id?: string; [k: string]: any };
 export interface Category {
   id: string;
   label: string;
-  sensitive?: boolean; // left off by default when sharing
+  /** Provider notes: shared with clinics, but the patient can't open one until the clinic it came from releases it. */
+  restricted?: boolean;
 }
 
 export const CATEGORIES: Category[] = [
@@ -19,9 +20,40 @@ export const CATEGORIES: Category[] = [
   { id: 'immunizations', label: 'Immunizations' },
   { id: 'procedures', label: 'Procedures' },
   { id: 'insurance', label: 'Insurance' },
-  { id: 'notes', label: 'Visit notes', sensitive: true }
+  { id: 'summaries', label: 'Visit summaries' },
+  { id: 'notes', label: 'Provider notes', restricted: true }
 ];
 export const CATEGORY_IDS = CATEGORIES.map((c) => c.id);
+
+/** Marks a document written for the patient to read (a visit summary), as opposed to a provider note. */
+export const AUDIENCE_SYSTEM = 'https://risingstar.health/fhir/CodeSystem/document-audience';
+const PATIENT_AUDIENCE = { coding: [{ system: AUDIENCE_SYSTEM, code: 'patient', display: 'Written for the patient' }] };
+export const isPatientFacing = (r: Resource) =>
+  (r.category || []).some((c: any) => (c.coding || []).some((x: any) => x.system === AUDIENCE_SYSTEM && x.code === 'patient'));
+
+/** Kinds of provider note a clinic can send (LOINC document types). */
+export const NOTE_TYPES: Record<string, { code: string; display: string }> = {
+  progress: { code: '11506-3', display: 'Progress note' },
+  consult: { code: '11488-4', display: 'Consult note' },
+  hp: { code: '34117-2', display: 'History and physical note' },
+  discharge: { code: '18842-5', display: 'Discharge summary' },
+  procedure: { code: '28570-0', display: 'Procedure note' }
+};
+
+/** A provider note as FHIR (DocumentReference with the text inline). */
+export function providerNote(input: { type: string; title?: string; text: string; date: string; author?: string }): Resource {
+  const t = NOTE_TYPES[input.type] ?? NOTE_TYPES.progress;
+  return {
+    resourceType: 'DocumentReference',
+    status: 'current',
+    type: { coding: [{ system: 'http://loinc.org', code: t.code, display: t.display }], text: t.display },
+    category: [{ coding: [{ system: 'http://hl7.org/fhir/us/core/CodeSystem/us-core-documentreference-category', code: 'clinical-note', display: 'Clinical Note' }] }],
+    description: input.title || t.display,
+    date: `${input.date}T12:00:00Z`,
+    ...(input.author ? { author: [{ display: input.author }] } : {}),
+    content: [{ attachment: { contentType: 'text/plain', data: Buffer.from(input.text, 'utf8').toString('base64'), title: input.title || t.display } }]
+  };
+}
 
 export const SOURCE_TAG_SYSTEM = 'https://risingstar.health/fhir/CodeSystem/source-kind';
 
@@ -42,7 +74,7 @@ export function categorize(r: Resource): string | null {
     case 'Coverage':
       return 'insurance';
     case 'DocumentReference':
-      return 'notes';
+      return isPatientFacing(r) ? 'summaries' : 'notes';
     case 'Observation': {
       const cats = (r.category || []).flatMap((c: any) => (c.coding || []).map((x: any) => x.code));
       if (cats.includes('vital-signs')) return 'vitals';
@@ -108,7 +140,8 @@ export type IntakeItem =
   | { kind: 'condition'; name: string; since?: string }
   | { kind: 'insurance'; payer: string; memberId?: string }
   | { kind: 'lab'; name: string; value: string; unit?: string; date?: string }
-  | { kind: 'note'; title: string; text: string; date?: string };
+  | { kind: 'note'; title: string; text: string; date?: string }
+  | { kind: 'providerNote'; noteType: string; title?: string; text: string; author?: string; date?: string };
 
 const clean = (s: unknown, max = 200) => String(s ?? '').trim().slice(0, max);
 
@@ -182,10 +215,17 @@ export function intakeToResource(item: IntakeItem): Resource {
         resourceType: 'DocumentReference',
         status: 'current',
         type: { coding: [{ system: 'http://loinc.org', code: '34133-9', display: 'Summary of episode note' }] },
+        category: [PATIENT_AUDIENCE],
         description: title,
         date: `${date}T12:00:00Z`,
         content: [{ attachment: { contentType: 'text/plain', data: Buffer.from(body, 'utf8').toString('base64'), title } }]
       };
+    }
+    case 'providerNote': {
+      const body = clean(item.text, 20000);
+      if (!body) throw new Error('A provider note needs text.');
+      const date = /^\d{4}-\d{2}-\d{2}$/.test(String(item.date)) ? String(item.date) : new Date().toISOString().slice(0, 10);
+      return providerNote({ type: String(item.noteType), title: clean(item.title, 120), text: body, author: clean(item.author, 120), date });
     }
     default:
       throw new Error('Unknown item type.');

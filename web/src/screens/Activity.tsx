@@ -6,7 +6,7 @@ import { canEdit, timeLeft, when } from '../lib/format';
 const KIND_LABEL: Record<string, [string, string]> = {
   view: ['Opened', 'pill-good'], share: ['Shared', 'pill-coral'], revoke: ['Stopped', 'pill-muted'],
   import: ['Imported', 'pill-good'], intake: ['Added', 'pill-warn'], account: ['Account', 'pill-muted'],
-  caregiver: ['Caregiver', 'pill-muted'], form: ['Form', 'pill-coral'], inbound: ['Update', 'pill-good']
+  caregiver: ['Caregiver', 'pill-muted'], note: ['Note', 'pill-warn'], form: ['Form', 'pill-coral'], inbound: ['Update', 'pill-good']
 };
 
 export function ActivityScreen({ ctx }: { ctx: Ctx }) {

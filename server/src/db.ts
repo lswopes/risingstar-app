@@ -6,7 +6,7 @@ import path from 'node:path';
 
 export type DB = DatabaseSync;
 
-export const SCHEMA_VERSION = 2;
+export const SCHEMA_VERSION = 3;
 
 const SCHEMA = `
 PRAGMA journal_mode = WAL;
@@ -165,6 +165,23 @@ CREATE TABLE IF NOT EXISTS inbound (
   decided_at TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_inbound_profile ON inbound(profile_id, status);
+
+-- A patient's request to read a provider note. It goes to the front desk of the clinic the
+-- note came from, which releases it (the patient can then read it) or declines with a reason.
+CREATE TABLE IF NOT EXISTS note_requests (
+  id TEXT PRIMARY KEY,
+  profile_id TEXT NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+  resource_id TEXT NOT NULL REFERENCES resources(id) ON DELETE CASCADE,
+  clinic_id TEXT NOT NULL REFERENCES clinics(id) ON DELETE CASCADE,
+  requested_by_user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  status TEXT NOT NULL CHECK (status IN ('pending', 'released', 'declined')),
+  reason TEXT,
+  created_at TEXT NOT NULL,
+  responded_at TEXT,
+  responded_by TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_note_requests_clinic ON note_requests(clinic_id, status);
+CREATE INDEX IF NOT EXISTS idx_note_requests_resource ON note_requests(resource_id, created_at);
 
 CREATE TABLE IF NOT EXISTS events (
   id INTEGER PRIMARY KEY AUTOINCREMENT,

@@ -6,7 +6,7 @@ import { CATEGORIES, forRecipient, summarize, type ProfileRow, type ResourceRow 
 export function sharePdf(
   profile: ProfileRow,
   rows: ResourceRow[],
-  info: { facility: string; createdAt: string; exp: number | null }
+  info: { facility: string; createdAt: string; exp: number | null; hiddenNotes?: number }
 ): Promise<Buffer> {
   return new Promise((resolve, reject) => {
     const doc = new PDFDocument({ size: 'LETTER', margin: 54, info: { Title: 'RisingStar health summary' } });
@@ -47,6 +47,13 @@ export function sharePdf(
         doc.fillColor(muted).fontSize(8.5).text(src);
         doc.moveDown(0.25);
       }
+    }
+
+    if (info.hiddenNotes) {
+      doc.moveDown(0.9);
+      doc.fillColor(coral).fontSize(12).text('Provider notes');
+      doc.moveDown(0.3).fillColor(ink).fontSize(10)
+        .text(`${info.hiddenNotes} provider note${info.hiddenNotes === 1 ? ' is' : 's are'} included in the digital share for clinics signed in to RisingStar. They are not printed in this summary.`, { width: 504 });
     }
 
     doc.moveDown(1.2);

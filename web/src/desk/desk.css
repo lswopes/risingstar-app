@@ -23,3 +23,6 @@
 .desk .navrow { padding: 16px 18px; }
 .desk .compose textarea { min-height: 60px; }
 @media (max-width: 640px) { .desk .navrow { flex-direction: column; align-items: flex-start; } .desk-flags { justify-content: flex-start; } }
+
+.note-details summary { cursor: pointer; color: var(--coral); font-weight: 600; font-size: 13.5px; margin-top: 4px; }
+.note-text { white-space: pre-wrap; background: var(--bg); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; margin-top: 6px; font-size: 14.5px; max-width: 70ch; }

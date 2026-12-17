@@ -1,8 +1,8 @@
 import { useMemo, useState, type ReactNode } from 'react';
-import { categoryOf, sourceOf, summarize } from '../lib/fhir';
+import { categoryOf, noteText, sourceOf, summarize } from '../lib/fhir';
 import { toHl7v2 } from '../lib/hl7';
 
-const ORDER = ['Allergies', 'Medications', 'Conditions', 'Lab results', 'Vital signs', 'Immunizations', 'Procedures', 'Insurance', 'Visit notes'];
+const ORDER = ['Allergies', 'Medications', 'Conditions', 'Lab results', 'Vital signs', 'Immunizations', 'Procedures', 'Insurance', 'Visit summaries', 'Provider notes'];
 
 export interface Entry { fullUrl?: string; resource: any }
 
@@ -75,6 +75,9 @@ export function RecordReview({ patientEntry, entries, receiver, newUrls, onExpor
                   <div>
                     <strong>{s.title}</strong>{s.detail && <span className="muted"> · {s.detail}</span>}{isNew(e) && <span className="pill pill-coral" style={{ marginLeft: 8 }}>New</span>}
                     <div className="src"><span className={`pill ${src.kind === 'patient-provided' ? 'pill-warn' : 'pill-good'}`}>{src.kind === 'patient-provided' ? 'Patient-provided' : 'Imported'}</span> {src.label}</div>
+                    {e.resource.resourceType === 'DocumentReference' && noteText(e.resource) && (
+                      <details className="note-details"><summary>Read {categoryOf(e.resource) === 'Provider notes' ? 'note' : 'summary'}</summary><div className="note-text">{noteText(e.resource)}</div></details>
+                    )}
                   </div>
                   <div className="choice no-print" role="group" aria-label={`Decision for ${s.title}`}>
                     <button className="ok" aria-pressed={!!decision[i]} onClick={() => setDecision({ ...decision, [i]: true })}>Accept</button>

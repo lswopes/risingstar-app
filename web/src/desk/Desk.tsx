@@ -3,8 +3,9 @@ import { api, ApiError } from '../api';
 import { Badge, ErrorBox, Field, Star } from '../ui';
 import { Scan } from './Scan';
 import { PatientDetail, PatientList, type DeskMe, type DeskPatient } from './Patients';
+import { NoteRequests } from './NoteRequests';
 
-type View = 'scan' | 'patients';
+type View = 'scan' | 'patients' | 'notes';
 
 function SignIn({ onDone, onCancel }: { onDone: () => void; onCancel: () => void }) {
   const [email, setEmail] = useState('desk@prairievalley.example');
@@ -42,9 +43,12 @@ export function Desk() {
     try { const m = await api.get<DeskMe>('/api/desk/me'); setMe(m); if (!initialLink.current) setView('patients'); }
     catch (e) { if (e instanceof ApiError && e.status === 401) setMe(null); else throw e; }
   }, []);
-  const loadPatients = useCallback(() => api.get<{ patients: DeskPatient[] }>('/api/desk/patients').then((r) => setPatients(r.patients)).catch(() => {}), []);
+  const loadPatients = useCallback(() => {
+    api.get<DeskMe>('/api/desk/me').then(setMe).catch(() => {}); // keeps the note-request count current
+    return api.get<{ patients: DeskPatient[] }>('/api/desk/patients').then((r) => setPatients(r.patients)).catch(() => {});
+  }, []);
   useEffect(() => { loadMe(); }, [loadMe]);
-  useEffect(() => { if (!me) return; loadPatients(); const t = setInterval(loadPatients, 15000); return () => clearInterval(t); }, [me, loadPatients]);
+  useEffect(() => { if (!me) return; loadPatients(); const t = setInterval(loadPatients, 15000); return () => clearInterval(t); }, [!!me, loadPatients]);
 
   const signOut = async () => { await api.post('/api/desk/logout'); setMe(null); setPatients(null); setOpen(null); setView('scan'); };
   const waiting = patients?.reduce((n, p) => n + (p.newItems ? 1 : 0) + p.unreadMessages, 0) ?? 0;
@@ -65,6 +69,9 @@ export function Desk() {
         <button role="tab" aria-selected={view === 'patients'} onClick={() => { setView('patients'); if (!me) setSigningIn(true); }}>
           Patients{patients ? ` (${patients.length})` : ''} <Badge n={waiting} label="patients with updates or messages" />
         </button>
+        <button role="tab" aria-selected={view === 'notes'} onClick={() => { setView('notes'); if (!me) setSigningIn(true); }}>
+          Note requests <Badge n={me?.pendingNoteRequests ?? 0} label="note requests waiting" />
+        </button>
       </nav>
 
       {signingIn && !me && <SignIn onDone={() => { setSigningIn(false); loadMe(); setView('patients'); }} onCancel={() => { setSigningIn(false); setView('scan'); }} />}
@@ -77,7 +84,8 @@ export function Desk() {
       {view === 'patients' && me && (open
         ? <PatientDetail me={me} profileId={open} onBack={() => { setOpen(null); loadPatients(); }} onChanged={loadPatients} />
         : <PatientList patients={patients} onOpen={setOpen} />)}
-      {view === 'patients' && me === null && !signingIn && <div className="card"><p className="muted">Sign in to see patients sharing with your clinic.</p></div>}
+      {view === 'notes' && me && <NoteRequests onChanged={loadPatients} />}
+      {view !== 'scan' && me === null && !signingIn && <div className="card"><p className="muted">Sign in to see patients sharing with your clinic and requests to read your notes.</p></div>}
     </div>
   );
 }

@@ -84,6 +84,34 @@ an account exists for the email, so they can't be used to discover accounts.
   allergies, conditions or a FHIR bundle. They wait in the patient's Inbox; accepted items
   enter the record labelled with the clinic's name.
 
+## Provider notes
+
+Notes are FHIR `DocumentReference`s. A document tagged as written for the patient (a visit
+summary) is ordinary, readable data; any other document is a **provider note**.
+
+- **Where they come from.** Imported from a provider (each demo source names the RisingStar
+  clinic it belongs to), or sent by a clinic's front desk. Each note remembers its origin clinic.
+  Notes from a provider that isn't on RisingStar can't be requested through the app.
+- **What the patient sees.** The record lists "Provider note · date · source" and a status:
+  locked, requested, released, declined (with the reason), or unavailable. The API never sends a
+  note's title or text to the patient's app until it is released; the share PDF counts notes but
+  doesn't print them. Patients can't delete notes, but can leave them out of a share.
+- **Requests.** A patient or full-access caregiver asks; the request goes to the origin clinic's
+  **Note requests** queue (that clinic only). Staff see the note, who asked and how long they've
+  waited, then release it or decline with a reason. Everything is time-stamped and logged in the
+  patient's activity. A declined note can be requested again.
+- **Who can read notes.** Any clinic signed in to RisingStar that receives the record: through
+  its Patients list, or by scanning the patient's QR while signed in. Because the patient holds
+  the link and its key, the hub never puts notes in what an anonymous reader receives;
+  the bundle instead carries a tag saying how many notes were held back, and the desk tells
+  staff to sign in.
+- **Legal review needed.** HIPAA's right of access and the 21st Century Cures Act
+  information-blocking rule generally entitle patients to their clinical notes, and delaying or
+  conditioning access can count as information blocking for the clinic, and possibly for
+  RisingStar as a health IT developer or network. This release-on-request model must be
+  reviewed by counsel before any real use (for example, whether release should be automatic
+  after a set time, and which narrow exceptions, such as preventing harm, the clinics rely on).
+
 ## Apple Wallet
 
 `GET /api/shares/:id/pkpass` builds a generic pass (name, birth date, top allergies, expiry,

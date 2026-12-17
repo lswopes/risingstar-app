@@ -20,8 +20,12 @@ flow both ways.
     you can change their access or remove it at any time
 - Import from four fictional providers, upload a FHIR R4 Bundle, or type information in.
   Every item shows where it came from
-- Share at check-in for **1 day, 1 week, 1 month, or until you stop**. Visit notes stay
-  off unless you turn them on. The clinic sees updates for as long as you share
+- Share at check-in for **1 day, 1 week, 1 month, or until you stop**. The clinic sees
+  updates for as long as you share
+- **Provider notes** travel with the record to every clinic the patient shares with (on by
+  default; the patient can leave them out of a share). The patient sees that a note exists,
+  when and where it came from, but not what it says. **Ask to release it** sends a request to
+  the front desk of the clinic that wrote it; once released, the patient can read it
 - **Activity → Who has access now**: every clinic (and wallet card) with access, with
   *Stop sharing* that takes effect immediately; plus the full history
 - **Inbox**: messages with clinics, consent forms to fill in and sign (with a PDF copy
@@ -33,13 +37,20 @@ flow both ways.
 - **Scan QR code**: webcam, photo upload or pasted link. Works without signing in, so
   emergency staff can read a wallet card. Accept or reject each item; download FHIR R4 or
   HL7 v2 (preview); print
+- **Note requests** (clinic sign-in): patients asking to read notes this clinic wrote,
+  with the note to review, how long they've waited, and **Release** or **Decline** (with a
+  reason the patient sees)
+- Provider notes are readable by any signed-in clinic that receives the record, whether by QR
+  or the Patients list. Anonymous QR readers (including the patient opening their own link)
+  get everything except the notes
 - **Patients** (clinic sign-in): everyone currently sharing with the clinic, flagged with
   *new to upload*, *new message* and *unsigned forms*. For each patient:
   - **Record**: new items since your last download, highlighted, with a *New only* filter
   - **Messages** with the patient
   - **Consent forms**: send one of four sample forms; see status; open the signed PDF
-  - **Send to patient**: visit summaries, lab results, medications, allergies,
-    conditions, or a FHIR file from your EHR
+  - **Send to patient**: provider notes (added straight to the record, locked), visit
+    summaries the patient reads, lab results, medications, allergies, conditions, or a FHIR
+    file from your EHR
   - Everything disappears the moment the patient stops sharing or the share ends
 
 ## Run it
@@ -57,7 +68,8 @@ npm run demo
 | | `ruth@example.com` — Ruth; Sam's request to connect is waiting for her |
 | | `sam@example.com` — Sam, view-only caregiver on Dana's record |
 | Front desk: <http://localhost:3000/desk> | `desk@prairievalley.example` — already has Dana sharing, with a message, a form and new information |
-| | `desk@townfamily.example`, `desk@regional.example`, `desk@lakeside.example`, `desk@countyer.example` |
+| | `desk@countyer.example` — Dana's request to read her ER note is waiting here |
+| | `desk@townfamily.example`, `desk@regional.example`, `desk@lakeside.example` |
 
 Use two browser windows (or a normal and a private window) to be the patient and the
 front desk at the same time. See [docs/DEMO_SCRIPT.md](docs/DEMO_SCRIPT.md) for a guided walk-through.
@@ -74,7 +86,7 @@ tunnel (e.g. `cloudflared tunnel --url http://localhost:3000`) and set `BASE_URL
 
 ```bash
 npm run dev        # API on :3000 with reload, web app on :5173 with hot reload
-npm test           # 18 API tests: access rules, caregivers, sharing, desk, forms, messages, Wallet pass
+npm test           # 24 API tests: access rules, caregivers, sharing, desk, forms, messages, provider notes, Wallet pass
 npm run typecheck
 npm run e2e        # browser walk-through; needs a fresh demo server running and Playwright
 ```

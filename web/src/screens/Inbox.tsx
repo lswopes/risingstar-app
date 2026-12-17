@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { api, type FormSummary, type InboundItem, type Thread } from '../api';
+import { api, type FormSummary, type HealthRecord, type InboundItem, type RecordItem, type Thread } from '../api';
 import type { Ctx } from '../App';
 import { Badge, ViewOnlyNote } from '../ui';
 import { canEdit, shortDate, when } from '../lib/format';
@@ -10,12 +10,16 @@ export function InboxScreen({ ctx }: { ctx: Ctx }) {
   const [forms, setForms] = useState<FormSummary[]>([]);
   const [inbound, setInbound] = useState<InboundItem[]>([]);
   const [busy, setBusy] = useState<string | null>(null);
+  const [noteItems, setNoteItems] = useState<RecordItem[]>([]);
   const edit = canEdit(profile.access);
 
   const load = () => {
     api.get<{ threads: Thread[] }>(`/api/profiles/${profileId}/messages`).then((r) => setThreads(r.threads));
     api.get<{ forms: FormSummary[] }>(`/api/profiles/${profileId}/forms`).then((r) => setForms(r.forms));
     api.get<{ items: InboundItem[] }>(`/api/profiles/${profileId}/inbound`).then((r) => setInbound(r.items));
+    api.get<HealthRecord>(`/api/profiles/${profileId}/record`).then((r) =>
+      setNoteItems((r.categories.find((c) => c.id === 'notes')?.items ?? []).filter((i) => i.requestedAt)
+        .sort((a, b) => (b.respondedAt ?? b.requestedAt ?? '').localeCompare(a.respondedAt ?? a.requestedAt ?? ''))));
   };
   useEffect(load, [profileId]);
 
@@ -32,7 +36,7 @@ export function InboxScreen({ ctx }: { ctx: Ctx }) {
   const signed = forms.filter((f) => f.status === 'signed');
   const pending = inbound.filter((i) => i.status === 'pending');
   const decided = inbound.filter((i) => i.status !== 'pending').slice(0, 5);
-  const empty = threads && !threads.length && !forms.length && !inbound.length;
+  const empty = threads && !threads.length && !forms.length && !inbound.length && !noteItems.length;
 
   return (
     <>
@@ -88,6 +92,27 @@ export function InboxScreen({ ctx }: { ctx: Ctx }) {
               <span className="count" style={{ flex: 'none' }}><Badge n={t.unread} /> ›</span>
             </a>
           ))}
+        </div>
+      </>}
+
+      {noteItems.length > 0 && <>
+        <h3 className="section-title">Provider note requests</h3>
+        <div className="card">
+          <div className="list">
+            {noteItems.map((n) => (
+              <div key={n.id} className="item">
+                <div className="row">
+                  <span>Note from {n.detail || 'unknown date'} · {n.noteClinic ?? n.sourceName}</span>
+                  <span className={`pill ${n.noteStatus === 'released' ? 'pill-good' : n.noteStatus === 'requested' ? 'pill-warn' : 'pill-muted'}`}>
+                    {n.noteStatus === 'released' ? 'Released' : n.noteStatus === 'requested' ? 'Waiting' : 'Declined'}
+                  </span>
+                </div>
+                {n.noteStatus === 'released' && <a className="small" href={`#/record/note/${n.id}`}>Read note</a>}
+                {n.noteStatus === 'requested' && <span className="muted small">Asked {shortDate(n.requestedAt!)}</span>}
+                {n.noteStatus === 'declined' && <span className="small">“{n.declineReason}”</span>}
+              </div>
+            ))}
+          </div>
         </div>
       </>}
 

@@ -44,7 +44,19 @@ private window works for a second sign-in. The password for every demo account i
    - **Add a caregiver**: invite someone to Eli's record with full access.
    - **Connect to an adult's account**: send a request; it waits for their approval.
 
-## 5. Wallet card
+## 5. Provider notes
+
+1. On the desk, signed in as Prairie Valley, open Dana → **Record** → **Everything** and
+   **Read note** on her County Hospital *Emergency department note*: another clinic's note,
+   readable here.
+2. In Dana's app, **Record → Provider notes**: the notes show only a date and source. Tap
+   **Ask County Hospital Emergency Room to release it** on the locked one.
+3. On the desk, sign in as `desk@countyer.example` → **Note requests**. **Show note**, then
+   **Release** one request and **Decline…** the other with a reason.
+4. Back in Dana's app, the declined note shows the reason; the released one has **Read note**.
+5. Switch to Eli: his well-child note from Prairie Valley was released earlier, so it opens.
+
+## 6. Wallet card
 
 Switch to Eli, open **Home → Wallet card**, **Create wallet card**. **Print card** works;
 **Add to Apple Wallet** explains it needs Apple's certificate (see `APPLE_WALLET.md`).

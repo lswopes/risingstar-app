@@ -17,6 +17,7 @@ import { AppError } from './store.ts';
 import * as shares from './shares.ts';
 import * as clinic from './clinic.ts';
 import * as forms from './forms.ts';
+import * as notes from './notes.ts';
 import { buildPkpass, type WalletConfig } from './wallet.ts';
 import { FHIR_JSON } from './shl.ts';
 
@@ -131,23 +132,30 @@ export async function buildApp(opts: AppOptions = {}): Promise<{ app: FastifyIns
   app.post('/api/connections/:id/level', auth, async (req) => { store.setConnectionLevel(db, currentUser(req), param(req, 'id'), body(req).level); return { ok: true }; });
 
   // ---------- Record ----------
-  app.get('/api/profiles/:pid/record', auth, async (req) => store.getRecord(db, profileFor(req).id));
+  app.get('/api/profiles/:pid/record', auth, async (req) => store.getRecord(db, profileFor(req).id, (row) => notes.noteStatus(db, row)));
+
+  // ---------- Provider notes ----------
+  app.get('/api/profiles/:pid/notes/:rid', auth, async (req) => notes.readNote(db, profileFor(req).id, param(req, 'rid')));
+  app.post('/api/profiles/:pid/notes/:rid/request', auth, async (req) => notes.requestNote(db, currentUser(req), profileFor(req, 'full').id, param(req, 'rid')));
 
   app.post('/api/profiles/:pid/import', auth, async (req) => {
     const profile = profileFor(req, 'full');
     const b = body(req);
     let name: string;
     let resources;
+    let originClinicId: string | undefined;
     if (b.sourceId) {
       const src = getDemoSource(String(b.sourceId));
       if (!src) throw new AppError(404, 'Unknown provider.');
       name = `${src.name} (${src.ehr})`;
       resources = src.resources;
+      // Notes from a provider that is on RisingStar can be requested from its front desk.
+      originClinicId = src.clinic ? (db.prepare('SELECT id FROM clinics WHERE name = ?').get(src.clinic) as { id: string } | undefined)?.id : undefined;
     } else {
       name = String(b.sourceName || 'Uploaded file').trim().slice(0, 120);
       resources = store.resourcesFromBundle(b.bundle);
     }
-    const added = store.addResources(db, profile.id, resources, { name, kind: 'imported' });
+    const added = store.addResources(db, profile.id, resources, { name, kind: 'imported', originClinicId });
     if (!added) throw new AppError(400, 'No supported records were found in that file.');
     store.logEvent(db, profile.id, 'import', `${added} record${added === 1 ? '' : 's'} imported from ${name}`);
     return { added, source: name };
@@ -159,6 +167,7 @@ export async function buildApp(opts: AppOptions = {}): Promise<{ app: FastifyIns
     const items = (body(req).items ?? []) as IntakeItem[];
     if (!Array.isArray(items) || !items.length) throw new AppError(400, 'Add at least one item.');
     if (items.length > 50) throw new AppError(400, 'Add up to 50 items at a time.');
+    if (items.some((i) => i?.kind === 'note' || i?.kind === 'providerNote')) throw new AppError(400, 'Notes and visit summaries come from clinics.');
     let resources;
     try { resources = items.map(intakeToResource); } catch (e: any) { throw new AppError(400, e.message); }
     const who = profile.owner_user_id === user.id && profile.relationship === 'self' ? 'Entered by you' : `Entered by ${user.name} (caregiver)`;
@@ -201,7 +210,10 @@ export async function buildApp(opts: AppOptions = {}): Promise<{ app: FastifyIns
   app.get('/api/shares/:sid/pdf', auth, async (req, reply) => {
     const s = shareFor(req, 'view');
     const profile = store.getProfile(db, s.profile_id)!;
-    const pdf = await sharePdf(profile, shares.shareRows(db, s), { facility: s.facility, createdAt: s.created_at, exp: s.exp });
+    // The patient downloads this PDF, so provider notes are counted, not printed.
+    const rows = shares.shareRows(db, s);
+    const visible = rows.filter((r) => r.category !== 'notes');
+    const pdf = await sharePdf(profile, visible, { facility: s.facility, createdAt: s.created_at, exp: s.exp, hiddenNotes: rows.length - visible.length });
     reply.header('Content-Type', 'application/pdf');
     reply.header('Content-Disposition', `attachment; filename="risingstar-summary-${s.created_at.slice(0, 10)}.pdf"`);
     return reply.send(pdf);
@@ -298,7 +310,15 @@ export async function buildApp(opts: AppOptions = {}): Promise<{ app: FastifyIns
 
   app.get('/api/desk/me', desk, async (req) => {
     const d = currentDesk(req);
-    return { user: { name: d.name, email: d.email }, clinic: { id: d.clinic_id, name: d.clinic_name }, templates: forms.TEMPLATES.map(({ id, title, summary }) => ({ id, title, summary })) };
+    return { user: { name: d.name, email: d.email }, clinic: { id: d.clinic_id, name: d.clinic_name }, pendingNoteRequests: notes.pendingNoteRequests(db, d.clinic_id), templates: forms.TEMPLATES.map(({ id, title, summary }) => ({ id, title, summary })) };
+  });
+
+  app.get('/api/desk/note-requests', desk, async (req) => ({ requests: notes.listNoteRequests(db, currentDesk(req).clinic_id) }));
+  app.post('/api/desk/note-requests/:id/:decision', desk, async (req) => {
+    const decision = param(req, 'decision');
+    if (decision !== 'release' && decision !== 'decline') throw new AppError(404, 'Not found');
+    notes.respondToNoteRequest(db, deskClinic(req), currentDesk(req).name, param(req, 'id'), decision === 'release', body(req).reason);
+    return { ok: true };
   });
 
   app.get('/api/desk/patients', desk, async (req) => ({ patients: clinic.listClinicPatients(db, currentDesk(req).clinic_id) }));
@@ -369,8 +389,9 @@ export async function buildApp(opts: AppOptions = {}): Promise<{ app: FastifyIns
     const s = usableShare(param(req, 'sid'));
     const b = body(req);
     if (!b.recipient || typeof b.recipient !== 'string') throw new AppError(400, 'recipient is required');
-    shares.recordOpen(db, s, b.recipient, deskUserFromRequest(db, req)?.clinic_id);
-    const jwe = await shares.shareJwe(db, s);
+    const deskUser = deskUserFromRequest(db, req);
+    shares.recordOpen(db, s, b.recipient, deskUser?.clinic_id);
+    const jwe = await shares.shareJwe(db, s, { includeNotes: !!deskUser });
     const embed = Number(b.embeddedLengthMax || 0) >= jwe.length;
     return { files: [embed ? { contentType: FHIR_JSON, embedded: jwe } : { contentType: FHIR_JSON, location: `${baseUrl}/shl/${s.id}/file` }] };
   });
@@ -378,7 +399,7 @@ export async function buildApp(opts: AppOptions = {}): Promise<{ app: FastifyIns
   app.get('/shl/:sid/file', async (req, reply) => {
     const s = usableShare(param(req, 'sid'));
     reply.header('Content-Type', 'application/jose');
-    return reply.send(await shares.shareJwe(db, s));
+    return reply.send(await shares.shareJwe(db, s, { includeNotes: !!deskUserFromRequest(db, req) }));
   });
 
   // ---------- Web app ----------
